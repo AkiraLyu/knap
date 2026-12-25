@@ -293,4 +293,83 @@ $$
         });
         assert!(has_image, "expected 120x60 DisplayCommand::Image in display list");
     }
+
+    #[test]
+    fn renders_bases_all_four_views_and_query_block_cleanly() {
+        use mdpreview_ofm::{
+            BaseColumnSpec, BaseGroupData, BaseRowData, BaseViewData, BaseViewType, Frontmatter,
+            OfmBlock, OfmDocument, QueryBlockData, QueryMatchItem,
+        };
+        let make_base = |view_type: BaseViewType, name: &str| {
+            OfmBlock::BaseView(BaseViewData {
+                view_name: name.to_string(),
+                view_type,
+                columns: vec![
+                    BaseColumnSpec {
+                        key: "file.name".to_string(),
+                        display_name: "笔记".to_string(),
+                    },
+                    BaseColumnSpec {
+                        key: "status".to_string(),
+                        display_name: "状态".to_string(),
+                    },
+                ],
+                groups: vec![
+                    BaseGroupData {
+                        group_label: Some("done".to_string()),
+                        rows: vec![BaseRowData {
+                            note_path: "notes/A.md".to_string(),
+                            note_title: "笔记 A".to_string(),
+                            cells: vec!["A.md".to_string(), "done".to_string()],
+                            tags: vec!["rust".to_string()],
+                        }],
+                    },
+                    BaseGroupData {
+                        group_label: Some("review".to_string()),
+                        rows: vec![BaseRowData {
+                            note_path: "notes/B.md".to_string(),
+                            note_title: "笔记 B".to_string(),
+                            cells: vec!["B.md".to_string(), "review".to_string()],
+                            tags: vec!["vault".to_string()],
+                        }],
+                    },
+                ],
+                summaries: vec![None, Some("Count: 2".to_string())],
+                total_rows: 2,
+                error: None,
+                span: 0..1,
+            })
+        };
+
+        let doc = OfmDocument {
+            frontmatter: Frontmatter::default(),
+            blocks: vec![
+                make_base(BaseViewType::Table, "TableView"),
+                make_base(BaseViewType::Cards, "CardsView"),
+                make_base(BaseViewType::List, "ListView"),
+                make_base(BaseViewType::Kanban, "KanbanView"),
+                OfmBlock::QueryResults(QueryBlockData {
+                    query: "tag:#rust".to_string(),
+                    matches: vec![QueryMatchItem {
+                        note_path: "notes/A.md".to_string(),
+                        note_title: "笔记 A".to_string(),
+                        snippets: vec!["匹配片段示例".to_string()],
+                    }],
+                    total_matches: 1,
+                    span: 0..1,
+                }),
+            ],
+            footnotes: Vec::new(),
+            toc: Vec::new(),
+            anchors: Default::default(),
+        };
+
+        let engine = PreviewEngine::new();
+        let scene = engine.render_document(&doc, &RenderOptions::default());
+        assert!(scene.display_list.total_height > 400.0);
+        assert!(scene.hit_regions.iter().any(|h| matches!(
+            h,
+            HitRegion::Link { dest, .. } if dest == "wikilink:notes/A.md"
+        )));
+    }
 }

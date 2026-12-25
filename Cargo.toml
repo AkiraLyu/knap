@@ -53,9 +53,10 @@ url = "2.5"
 # Syntax highlighting, Math, Mermaid & SVG
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy", "dump-load"] }
-usvg = { version = "0.51.0", default-features = false, features = ["text", "system-fonts"] }
+usvg = { version = "0.51.0", default-features = false, features = ["text"] }
 latex-rust = { version = "3.1.0", default-features = false, features = ["std"] }
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+hayro = { version = "0.10.0", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 ignore = "0.4.35"
 rayon = "1.12.0"
@@ -73,6 +74,7 @@ arboard = { version = "3.7.0", default-features = false, features = ["wayland-da
 # CLI & System
 clap = { version = "4.6.10", features = ["derive"] }
 notify = "9.0.1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [profile.release]

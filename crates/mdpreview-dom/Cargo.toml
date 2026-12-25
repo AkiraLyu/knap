@@ -33,3 +33,4 @@ usvg.workspace = true
 two-face.workspace = true
 syntect.workspace = true
 serde_json.workspace = true
+rayon.workspace = true

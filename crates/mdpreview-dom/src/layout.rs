@@ -9,6 +9,7 @@ use parley::{
     LayoutContext, StyleProperty,
 };
 use peniko::color::{AlphaColor, Srgb};
+use rayon::prelude::*;
 use style::properties::ComputedValues;
 use style::values::computed::font::LineHeight as StyloLineHeight;
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
@@ -74,6 +75,28 @@ pub fn compute_document_layout(
 ) -> LayoutKpStats {
     classify_layout_tree(tree, tree.html_id);
     shape_all_inline_roots(tree, &font_ctx, macros);
+
+    // Pre-solve Knuth-Plass in parallel across all inline roots for the primary article column
+    // width so `Taffy` leaf measurement hits the solved cache in O(1) on long documents.
+    if let Some(col_w) = predict_primary_column_width(tree, viewport.width) {
+        let caches: Vec<&mut InlineBlockCache> = tree
+            .nodes
+            .iter_mut()
+            .filter_map(|n| n.inline_cache.as_mut())
+            .filter(|c| !c.atoms.is_empty())
+            .collect();
+        if caches.len() >= 8 {
+            caches.into_par_iter().for_each(|cache| {
+                let res = if use_knuth_plass && !cache.preserve_newlines {
+                    solve_knuth_plass(&cache.atoms, col_w, &cache.kp_config)
+                } else {
+                    solve_greedy(&cache.atoms, col_w, &cache.kp_config)
+                };
+                cache.solved_width = col_w;
+                cache.solved_result = Some(res);
+            });
+        }
+    }
 
     let root_id = taffy::NodeId::from(tree.html_id.0);
     let mut layout_tree = TaffyDocument {
@@ -176,6 +199,31 @@ fn classify_layout_tree(tree: &mut DomTree, id: NodeId) {
     }
 }
 
+fn predict_primary_column_width(tree: &DomTree, viewport_width: f32) -> Option<f32> {
+    // Inspect `<article class="markdown-preview-view">` max-width & horizontal padding from Stylo.
+    let article = tree.nodes.iter().find(|n| {
+        n.as_element()
+            .is_some_and(|e| e.name.local == local_name!("article"))
+    })?;
+    let style = article.primary_style()?;
+    let pos = style.get_position();
+    let max_w = match pos.max_width {
+        style::values::generics::length::GenericMaxSize::LengthPercentage(ref lp) => lp
+            .0
+            .resolve(style::values::computed::CSSPixelLength::new(viewport_width))
+            .px(),
+        _ => viewport_width,
+    };
+    let pad = style.get_padding();
+    let pl = pad.padding_left.0.resolve(style::values::computed::CSSPixelLength::new(viewport_width)).px();
+    let pr = pad.padding_right.0.resolve(style::values::computed::CSSPixelLength::new(viewport_width)).px();
+    let outer = viewport_width.min(max_w);
+    let inner = (outer - pl - pr).max(1.0);
+    Some(inner)
+}
+
+type HyphenCacheKey = (String, u32, u32, u8);
+
 fn shape_all_inline_roots(
     tree: &mut DomTree,
     font_ctx: &Arc<Mutex<FontContext>>,
@@ -190,6 +238,7 @@ fn shape_all_inline_roots(
 
     let mut layout_cx: LayoutContext<TextBrush> = LayoutContext::new();
     let mut fctx = font_ctx.lock().unwrap();
+    let mut hyphen_cache: HashMap<HyphenCacheKey, Option<HyphenGlyphMeta>> = HashMap::new();
 
     for root_id in inline_roots {
         let Some(root_style) = tree.nodes[root_id.0].primary_style() else {
@@ -224,6 +273,7 @@ fn shape_all_inline_roots(
         let cache = shape_inline_block(
             &mut fctx,
             &mut layout_cx,
+            &mut hyphen_cache,
             text,
             &root_style,
             &spans,
@@ -342,7 +392,7 @@ fn collect_inline_text_and_spans(
                 || el
                     .classes
                     .iter()
-                    .any(|c| &**c == "tag" || &**c == "math-inline");
+                    .any(|c| &**c == "tag" || &**c == "math-inline" || &**c == "internal-link");
             for &cid in &node.children {
                 collect_inline_text_and_spans(
                     tree,
@@ -364,9 +414,11 @@ fn collect_inline_text_and_spans(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shape_inline_block(
     font_ctx: &mut FontContext,
     layout_cx: &mut LayoutContext<TextBrush>,
+    hyphen_cache: &mut HashMap<HyphenCacheKey, Option<HyphenGlyphMeta>>,
     text: String,
     root_style: &ComputedValues,
     spans: &[InlineSpanSpec],
@@ -436,11 +488,12 @@ fn shape_inline_block(
         for run in line.runs() {
             let font = run.font().clone();
             let font_size = run.font_size();
-            let norm_coords: Vec<i16> = run
+            let norm_coords: Arc<[i16]> = run
                 .normalized_coords()
                 .iter()
                 .map(|c| c.to_bits())
-                .collect();
+                .collect::<Vec<i16>>()
+                .into();
             let metrics = run.font_metrics();
             max_ascent = max_ascent.max(metrics.ascent);
 
@@ -450,19 +503,26 @@ fn shape_inline_block(
                 let advance = cluster.advance();
                 let brush = cluster.style().brush;
 
-                let mut glyphs = Vec::new();
+                let mut first_glyph: Option<ShapedGlyph> = None;
+                let mut extra_vec: Option<Vec<ShapedGlyph>> = None;
                 let mut gx = 0.0f32;
                 for g in cluster.glyphs() {
-                    glyphs.push(ShapedGlyph {
+                    let sg = ShapedGlyph {
                         id: g.id as u32,
                         x_offset: gx + g.x,
                         y_offset: g.y,
-                    });
+                    };
+                    if first_glyph.is_none() {
+                        first_glyph = Some(sg);
+                    } else {
+                        extra_vec.get_or_insert_with(Vec::new).push(sg);
+                    }
                     gx += g.advance;
                 }
+                let extra_glyphs = extra_vec.map(Vec::into_boxed_slice);
 
                 let idx = atoms.len();
-                let (atom, inline_svg, final_glyphs) = if ch == '\u{FFFC}' {
+                let (atom, inline_svg, fg, eg) = if ch == '\u{FFFC}' {
                     if let Some(svg_atom) = inline_svgs.get(&range.start) {
                         max_ascent = max_ascent.max(svg_atom.baseline + 1.0);
                         root_line_height = root_line_height.max(svg_atom.height + 6.0);
@@ -476,7 +536,8 @@ fn shape_inline_block(
                                 },
                             },
                             Some(svg_atom.clone()),
-                            Vec::new(),
+                            None,
+                            None,
                         )
                     } else {
                         (
@@ -489,7 +550,8 @@ fn shape_inline_block(
                                 idx,
                             ),
                             None,
-                            Vec::new(),
+                            None,
+                            None,
                         )
                     }
                 } else if ch == '\n' {
@@ -502,7 +564,8 @@ fn shape_inline_block(
                             },
                         },
                         None,
-                        Vec::new(),
+                        None,
+                        None,
                     )
                 } else {
                     (
@@ -515,7 +578,8 @@ fn shape_inline_block(
                             idx,
                         ),
                         None,
-                        glyphs,
+                        first_glyph,
+                        extra_glyphs,
                     )
                 };
 
@@ -527,7 +591,7 @@ fn shape_inline_block(
                 atom_meta.push(AtomRenderMeta {
                     font: font.clone(),
                     font_size,
-                    normalized_coords: norm_coords.clone(),
+                    normalized_coords: Arc::clone(&norm_coords),
                     color: brush.color,
                     background: brush.background,
                     underline: brush.underline,
@@ -535,7 +599,8 @@ fn shape_inline_block(
                     baseline_shift: brush.baseline_shift,
                     ascent: metrics.ascent,
                     descent: metrics.descent,
-                    glyphs: final_glyphs,
+                    first_glyph: fg,
+                    extra_glyphs: eg,
                     inline_svg,
                     ch,
                     text_range: range,
@@ -557,7 +622,8 @@ fn shape_inline_block(
                 });
                 if let Some(last_meta) = atom_meta.last().cloned() {
                     atom_meta.push(AtomRenderMeta {
-                        glyphs: Vec::new(),
+                        first_glyph: None,
+                        extra_glyphs: None,
                         inline_svg: None,
                         ch: '\n',
                         text_range: 0..0,
@@ -569,8 +635,25 @@ fn shape_inline_block(
         }
     }
 
-    // Shape a single hyphen glyph `-` using the root font for Liang hyphenation
-    let hyphen_meta = shape_hyphen_glyph(font_ctx, layout_cx, root_style, root_font_size);
+    // Shape a single hyphen glyph `-` using cached root font signature (eliminates O(N) Parley calls!)
+    let hyphen_meta = if preserve_newlines {
+        None
+    } else {
+        let hkey: HyphenCacheKey = (
+            stylo_font_family_stack(root_style),
+            root_font_size.to_bits(),
+            root_style.get_font().font_weight.value().to_bits(),
+            match stylo_font_style(root_style) {
+                ParleyFontStyle::Normal => 0,
+                ParleyFontStyle::Italic => 1,
+                ParleyFontStyle::Oblique(_) => 2,
+            },
+        );
+        hyphen_cache
+            .entry(hkey)
+            .or_insert_with(|| shape_hyphen_glyph(font_ctx, layout_cx, root_style, root_font_size))
+            .clone()
+    };
 
     let mut kp_config = extract_kp_config(root_style);
     if let Some(ref hm) = hyphen_meta {
@@ -624,7 +707,8 @@ fn shape_hyphen_glyph(
             .normalized_coords()
             .iter()
             .map(|c| c.to_bits())
-            .collect(),
+            .collect::<Vec<i16>>()
+            .into(),
         glyph_id: glyph.id as u32,
         advance: cluster.advance(),
     })

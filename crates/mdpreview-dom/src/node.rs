@@ -167,7 +167,7 @@ pub enum NodeData {
     Text(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct ShapedGlyph {
     pub id: u32,
     pub x_offset: f32,
@@ -178,7 +178,7 @@ pub struct ShapedGlyph {
 pub struct AtomRenderMeta {
     pub font: FontData,
     pub font_size: f32,
-    pub normalized_coords: Vec<i16>,
+    pub normalized_coords: Arc<[i16]>,
     pub color: AlphaColor<Srgb>,
     pub background: Option<AlphaColor<Srgb>>,
     pub underline: bool,
@@ -186,7 +186,9 @@ pub struct AtomRenderMeta {
     pub baseline_shift: f32,
     pub ascent: f32,
     pub descent: f32,
-    pub glyphs: Vec<ShapedGlyph>,
+    /// Fast inline storage for the common 1-glyph cluster (avoids per-char heap `Vec`).
+    pub first_glyph: Option<ShapedGlyph>,
+    pub extra_glyphs: Option<Box<[ShapedGlyph]>>,
     pub inline_svg: Option<InlineSvgAtom>,
     pub ch: char,
     pub text_range: Range<usize>,
@@ -197,7 +199,7 @@ pub struct AtomRenderMeta {
 pub struct HyphenGlyphMeta {
     pub font: FontData,
     pub font_size: f32,
-    pub normalized_coords: Vec<i16>,
+    pub normalized_coords: Arc<[i16]>,
     pub glyph_id: u32,
     pub advance: f32,
 }

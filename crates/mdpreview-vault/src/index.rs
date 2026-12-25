@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use ignore::WalkBuilder;
-use mdpreview_ofm::{ParseOptions, parse_ofm};
+use mdpreview_ofm::{OfmBlock, OfmInline, ParseOptions, PropertyValue, parse_ofm};
 use rayon::prelude::*;
 
 #[derive(Debug, Clone)]
@@ -11,14 +12,26 @@ pub struct VaultEntry {
     /// Path relative to vault root using forward slashes (`folder/sub/Note.md`).
     pub rel_path: String,
     pub rel_lower: String,
+    pub folder: String,
+    pub file_name: String,
+    pub basename: String,
+    pub ext: String,
     pub stem_lower: String,
     pub file_name_lower: String,
     pub is_markdown: bool,
+    pub file_size: u64,
+    pub mtime_secs: u64,
+    pub title: String,
     pub aliases: Vec<String>,
+    pub tags: Vec<String>,
+    pub links: Vec<String>,
+    pub properties: HashMap<String, PropertyValue>,
+    pub body_text: Option<String>,
 }
 
 /// Parallel-built Obsidian vault index supporting shortest-path matching,
-/// relative paths, suffix paths, attachment lookup, and frontmatter aliases.
+/// relative paths, suffix paths, attachment lookup, frontmatter properties,
+/// Bases evaluation, and `query` search blocks.
 #[derive(Debug, Clone)]
 pub struct VaultIndex {
     pub root: PathBuf,
@@ -28,12 +41,11 @@ pub struct VaultIndex {
     by_alias: HashMap<String, Vec<usize>>,
 }
 
-/// Detect the enclosing Obsidian vault root by walking upward for `.obsidian/`.
-/// Falls back to the file's parent directory if not inside a vault.
-pub fn detect_vault_root(file_path: &Path) -> PathBuf {
+/// Detect an enclosing `.obsidian` vault root if present.
+pub fn find_obsidian_vault_root(file_path: &Path) -> Option<PathBuf> {
     let abs = std::fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
     let start_dir = if abs.is_dir() {
-        abs.clone()
+        abs
     } else {
         abs.parent().unwrap_or_else(|| Path::new(".")).to_path_buf()
     };
@@ -41,16 +53,39 @@ pub fn detect_vault_root(file_path: &Path) -> PathBuf {
     let mut cur = start_dir.as_path();
     loop {
         if cur.join(".obsidian").is_dir() {
-            return cur.to_path_buf();
+            return Some(cur.to_path_buf());
         }
-        match cur.parent() {
-            Some(p) => cur = p,
-            None => return start_dir,
-        }
+        cur = cur.parent()?;
+    }
+}
+
+/// Detect the enclosing Obsidian vault root by walking upward for `.obsidian/`.
+/// Falls back to the file's parent directory if not inside a vault.
+pub fn detect_vault_root(file_path: &Path) -> PathBuf {
+    if let Some(v) = find_obsidian_vault_root(file_path) {
+        return v;
+    }
+    let abs = std::fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+    if abs.is_dir() {
+        abs
+    } else {
+        abs.parent().unwrap_or_else(|| Path::new(".")).to_path_buf()
     }
 }
 
 impl VaultIndex {
+    /// Lightweight empty index anchored at `root` for standalone files outside `.obsidian` vaults
+    /// that contain no wikilinks, embeds, Bases, or `query` blocks.
+    pub fn empty(root: PathBuf) -> Self {
+        Self {
+            root,
+            entries: Vec::new(),
+            by_stem: HashMap::new(),
+            by_filename: HashMap::new(),
+            by_alias: HashMap::new(),
+        }
+    }
+
     pub fn build(root: PathBuf) -> Self {
         let root = std::fs::canonicalize(&root).unwrap_or(root);
         let mut raw_paths = Vec::new();
@@ -78,35 +113,69 @@ impl VaultIndex {
                 let rel = abs_path.strip_prefix(&root).ok()?;
                 let rel_path = rel.to_string_lossy().replace('\\', "/");
                 let rel_lower = rel_path.to_lowercase();
-                let file_name_lower = abs_path
+                let folder = rel
+                    .parent()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let file_name = abs_path
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
-                    .to_lowercase();
-                let stem_lower = abs_path
+                    .to_string();
+                let basename = abs_path
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
-                    .to_lowercase();
-                let is_markdown = abs_path
+                    .to_string();
+                let ext = abs_path
                     .extension()
                     .and_then(|s| s.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("md"));
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let file_name_lower = file_name.to_lowercase();
+                let stem_lower = basename.to_lowercase();
+                let is_markdown = ext == "md";
 
-                let aliases = if is_markdown {
-                    extract_frontmatter_aliases_fast(&abs_path)
+                let meta = std::fs::metadata(&abs_path).ok();
+                let file_size = meta.as_ref().map_or(0, |m| m.len());
+                let mtime_secs = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs());
+
+                let (title, aliases, tags, links, properties, body_text) = if is_markdown {
+                    extract_markdown_metadata(&abs_path, &basename)
                 } else {
-                    Vec::new()
+                    (
+                        basename.clone(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        HashMap::new(),
+                        None,
+                    )
                 };
 
                 Some(VaultEntry {
                     abs_path,
                     rel_path,
                     rel_lower,
+                    folder,
+                    file_name,
+                    basename,
+                    ext,
                     stem_lower,
                     file_name_lower,
                     is_markdown,
+                    file_size,
+                    mtime_secs,
+                    title,
                     aliases,
+                    tags,
+                    links,
+                    properties,
+                    body_text,
                 })
             })
             .collect();
@@ -143,6 +212,14 @@ impl VaultIndex {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    pub fn entries(&self) -> &[VaultEntry] {
+        &self.entries
+    }
+
+    pub fn markdown_entries(&self) -> impl Iterator<Item = &VaultEntry> {
+        self.entries.iter().filter(|e| e.is_markdown)
     }
 
     /// Resolve a wikilink target (`Note`, `folder/Note`, `Note.md`, `image.png`, `./sub/a.png`)
@@ -208,7 +285,7 @@ impl VaultIndex {
             }
         }
 
-        // 4. Exact filename match (handles attachments like `diagram.png` and `Note.md`)
+        // 4. Exact filename match (handles attachments like `diagram.png`, `a.canvas`, `b.pdf`, `c.base`)
         if let Some(cands) = self.by_filename.get(&lower) {
             if let Some(best) = pick_shortest(&self.entries, cands, from_file) {
                 return Some(best.abs_path.clone());
@@ -260,25 +337,126 @@ fn is_indexed_extension(path: &Path) -> bool {
     )
 }
 
-/// Fast frontmatter-only alias scan (reads at most the leading 4 KB of a markdown file).
-fn extract_frontmatter_aliases_fast(path: &Path) -> Vec<String> {
-    use std::io::Read;
-    let Ok(mut f) = std::fs::File::open(path) else {
-        return Vec::new();
+#[allow(clippy::type_complexity)]
+fn extract_markdown_metadata(
+    path: &Path,
+    default_title: &str,
+) -> (
+    String,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    HashMap<String, PropertyValue>,
+    Option<String>,
+) {
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return (
+            default_title.to_string(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            None,
+        );
     };
-    let mut buf = [0u8; 4096];
-    let Ok(n) = f.read(&mut buf) else {
-        return Vec::new();
-    };
-    let Ok(head) = std::str::from_utf8(&buf[..n]) else {
-        return Vec::new();
-    };
-    if !head.starts_with("---\n") && !head.starts_with("---\r\n") {
-        return Vec::new();
+
+    // Parse full document metadata in parallel (fast: ~0.05ms per note)
+    let doc = parse_ofm(&src, &ParseOptions::default());
+    let title = doc
+        .frontmatter
+        .title
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| default_title.to_string());
+    let aliases = doc.frontmatter.aliases.clone();
+
+    let mut tag_set: HashSet<String> = HashSet::new();
+    let mut tags: Vec<String> = Vec::new();
+    for t in &doc.frontmatter.tags {
+        let clean = t.trim_start_matches('#').to_string();
+        if !clean.is_empty() && tag_set.insert(clean.to_lowercase()) {
+            tags.push(clean);
+        }
     }
-    if !head.contains("alias") {
-        return Vec::new();
+
+    let mut link_set: HashSet<String> = HashSet::new();
+    let mut links: Vec<String> = Vec::new();
+    collect_inline_tags_and_links(&doc.blocks, &mut tag_set, &mut tags, &mut link_set, &mut links);
+
+    let mut properties = HashMap::new();
+    for (k, v) in doc.frontmatter.properties {
+        properties.insert(k, v);
     }
-    let doc = parse_ofm(head, &ParseOptions::default());
-    doc.frontmatter.aliases
+
+    (title, aliases, tags, links, properties, Some(src))
+}
+
+fn collect_inline_tags_and_links(
+    blocks: &[OfmBlock],
+    tag_set: &mut HashSet<String>,
+    tags: &mut Vec<String>,
+    link_set: &mut HashSet<String>,
+    links: &mut Vec<String>,
+) {
+    for b in blocks {
+        match b {
+            OfmBlock::Paragraph { content, .. } | OfmBlock::Heading { content, .. } => {
+                scan_inlines(content, tag_set, tags, link_set, links);
+            }
+            OfmBlock::BlockQuote { children, .. }
+            | OfmBlock::Callout { children, .. }
+            | OfmBlock::Embed { children, .. } => {
+                collect_inline_tags_and_links(children, tag_set, tags, link_set, links);
+            }
+            OfmBlock::List { items, .. } => {
+                for item in items {
+                    collect_inline_tags_and_links(&item.blocks, tag_set, tags, link_set, links);
+                }
+            }
+            OfmBlock::Table { header, rows, .. } => {
+                for c in header {
+                    scan_inlines(c, tag_set, tags, link_set, links);
+                }
+                for row in rows {
+                    for c in row {
+                        scan_inlines(c, tag_set, tags, link_set, links);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn scan_inlines(
+    inlines: &[OfmInline],
+    tag_set: &mut HashSet<String>,
+    tags: &mut Vec<String>,
+    link_set: &mut HashSet<String>,
+    links: &mut Vec<String>,
+) {
+    for item in inlines {
+        match item {
+            OfmInline::Tag(t) => {
+                let clean = t.trim_start_matches('#').to_string();
+                if !clean.is_empty() && tag_set.insert(clean.to_lowercase()) {
+                    tags.push(clean);
+                }
+            }
+            OfmInline::Wikilink { target, .. } => {
+                let clean = target.trim().to_string();
+                if !clean.is_empty() && link_set.insert(clean.to_lowercase()) {
+                    links.push(clean);
+                }
+            }
+            OfmInline::Emphasis(c)
+            | OfmInline::Strong(c)
+            | OfmInline::Strikethrough(c)
+            | OfmInline::Highlight(c)
+            | OfmInline::Link { children: c, .. } => {
+                scan_inlines(c, tag_set, tags, link_set, links);
+            }
+            _ => {}
+        }
+    }
 }

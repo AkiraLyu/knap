@@ -1,9 +1,13 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use mdpreview_ofm::{ListItem, OfmBlock, OfmDocument, OfmInline, ParseOptions, parse_ofm};
+use mdpreview_ofm::{
+    BaseViewData, BaseViewType, ListItem, OfmBlock, OfmDocument, OfmInline, ParseOptions, parse_ofm,
+};
 
+use crate::bases::evaluate_base_yaml;
 use crate::index::VaultIndex;
+use crate::query::evaluate_query_block;
 
 const MAX_EMBED_DEPTH: usize = 6;
 
@@ -101,9 +105,11 @@ fn expand_blocks(
                 block_id,
                 span,
             } => {
-                // Check if paragraph contains block-level note transclusions `![[Note...]]`
-                let has_note_embed = content.iter().any(|i| is_note_embed(i, source_file, vault));
-                if !has_note_embed {
+                // Check if paragraph contains block-level transclusions (`![[Note]]`, `.canvas`, `.pdf`, `.base`)
+                let has_block_embed = content
+                    .iter()
+                    .any(|i| is_block_embed(i, source_file, vault));
+                if !has_block_embed {
                     let resolved_inlines =
                         resolve_inlines(content, source_file, vault, stats);
                     out.push(OfmBlock::Paragraph {
@@ -119,10 +125,12 @@ fn expand_blocks(
                             subpath,
                             alias,
                             embed: true,
+                            width,
+                            height,
                             ..
                         } = item
                         {
-                            if is_note_embed(item, source_file, vault) {
+                            if is_block_embed(item, source_file, vault) {
                                 if !pending_inlines.is_empty() {
                                     let resolved = resolve_inlines(
                                         &pending_inlines,
@@ -137,10 +145,12 @@ fn expand_blocks(
                                     });
                                     pending_inlines.clear();
                                 }
-                                let embed_block = build_note_embed(
+                                let embed_blocks = build_block_embed(
                                     target,
                                     subpath.as_deref(),
                                     alias.as_deref(),
+                                    *width,
+                                    *height,
                                     cur_doc,
                                     source_file,
                                     vault,
@@ -150,7 +160,7 @@ fn expand_blocks(
                                     span.clone(),
                                     stats,
                                 );
-                                out.push(embed_block);
+                                out.extend(embed_blocks);
                                 continue;
                             }
                         }
@@ -282,6 +292,27 @@ fn expand_blocks(
                     span: span.clone(),
                 });
             }
+            OfmBlock::CodeBlock {
+                lang, code, span, ..
+            } => {
+                if lang
+                    .as_deref()
+                    .is_some_and(|l| l.eq_ignore_ascii_case("base"))
+                {
+                    let views = evaluate_base_yaml(code, vault, None, false, span.clone());
+                    for v in views {
+                        out.push(OfmBlock::BaseView(v));
+                    }
+                } else if lang
+                    .as_deref()
+                    .is_some_and(|l| l.eq_ignore_ascii_case("query"))
+                {
+                    let qres = evaluate_query_block(code, vault, span.clone());
+                    out.push(OfmBlock::QueryResults(qres));
+                } else {
+                    out.push(block.clone());
+                }
+            }
             other => out.push(other.clone()),
         }
     }
@@ -289,7 +320,17 @@ fn expand_blocks(
     out
 }
 
-fn is_note_embed(item: &OfmInline, source_file: Option<&Path>, vault: &VaultIndex) -> bool {
+fn is_special_embed_ext(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "canvas" => Some("canvas"),
+        "pdf" => Some("pdf"),
+        "base" => Some("base"),
+        _ => None,
+    }
+}
+
+fn is_block_embed(item: &OfmInline, source_file: Option<&Path>, vault: &VaultIndex) -> bool {
     let OfmInline::Wikilink {
         target,
         embed: true,
@@ -304,7 +345,13 @@ fn is_note_embed(item: &OfmInline, source_file: Option<&Path>, vault: &VaultInde
     if is_image_path(Path::new(target)) {
         return false;
     }
+    if is_special_embed_ext(Path::new(target)).is_some() {
+        return true;
+    }
     if let Some(path) = vault.resolve_target(target, source_file) {
+        if is_special_embed_ext(&path).is_some() {
+            return true;
+        }
         return path
             .extension()
             .and_then(|s| s.to_str())
@@ -312,6 +359,115 @@ fn is_note_embed(item: &OfmInline, source_file: Option<&Path>, vault: &VaultInde
     }
     // Unresolved non-media embeds default to note embed card (showing unresolved notice)
     !target.contains('.')
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_block_embed(
+    target: &str,
+    subpath: Option<&str>,
+    alias: Option<&str>,
+    width: Option<u32>,
+    height: Option<u32>,
+    cur_doc: &OfmDocument,
+    source_file: Option<&Path>,
+    vault: &VaultIndex,
+    opts: &ParseOptions,
+    visited: &mut HashSet<String>,
+    depth: usize,
+    span: std::ops::Range<usize>,
+    stats: &mut EmbedStats,
+) -> Vec<OfmBlock> {
+    let resolved_opt = if target.is_empty() {
+        None
+    } else {
+        vault.resolve_target(target, source_file)
+    };
+    let special = resolved_opt
+        .as_deref()
+        .and_then(is_special_embed_ext)
+        .or_else(|| is_special_embed_ext(Path::new(target)));
+
+    if let Some(kind) = special {
+        let Some(path) = resolved_opt else {
+            stats.unresolved_links += 1;
+            return vec![OfmBlock::Embed {
+                target: target.to_string(),
+                subpath: subpath.map(str::to_string),
+                title: alias.unwrap_or(target).to_string(),
+                resolved_path: None,
+                error: Some(format!("Unresolved {kind} embed: ![[{target}]]")),
+                children: Vec::new(),
+                span,
+            }];
+        };
+        let title = alias
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                path.file_name()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string)
+            });
+
+        return match kind {
+            "canvas" => {
+                stats.note_embeds_expanded += 1;
+                vec![OfmBlock::CanvasEmbed {
+                    path: path.display().to_string(),
+                    title,
+                    width,
+                    height,
+                    span,
+                }]
+            }
+            "pdf" => {
+                stats.note_embeds_expanded += 1;
+                vec![OfmBlock::PdfEmbed {
+                    path: path.display().to_string(),
+                    title,
+                    subpath: subpath.map(str::to_string),
+                    width,
+                    height,
+                    all_pages: false,
+                    span,
+                }]
+            }
+            "base" => {
+                stats.note_embeds_expanded += 1;
+                match std::fs::read_to_string(&path) {
+                    Ok(yaml) => evaluate_base_yaml(&yaml, vault, subpath, false, span)
+                        .into_iter()
+                        .map(OfmBlock::BaseView)
+                        .collect(),
+                    Err(e) => vec![OfmBlock::BaseView(BaseViewData {
+                        view_name: title.unwrap_or_else(|| target.to_string()),
+                        view_type: BaseViewType::Table,
+                        columns: Vec::new(),
+                        groups: Vec::new(),
+                        summaries: Vec::new(),
+                        total_rows: 0,
+                        error: Some(format!("Read .base error: {e}")),
+                        span,
+                    })],
+                }
+            }
+            _ => Vec::new(),
+        };
+    }
+
+    vec![build_note_embed(
+        target,
+        subpath,
+        alias,
+        cur_doc,
+        source_file,
+        vault,
+        opts,
+        visited,
+        depth,
+        span,
+        stats,
+    )]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -654,6 +810,95 @@ mod tests {
             .blocks
             .iter()
             .any(|b| matches!(b, OfmBlock::Embed { target, error: None, .. } if target == "Target")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evaluates_obsidian_bases_formulas_filters_summaries_and_query_blocks() {
+        let dir = std::env::temp_dir().join(format!(
+            "mdpreview_bases_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".obsidian")).unwrap();
+        fs::create_dir_all(dir.join("tasks")).unwrap();
+
+        fs::write(
+            dir.join("tasks/Engine.md"),
+            "---\ntitle: 排版引擎\nstatus: done\npriority: 3\ntags: [rust/core, typography]\n---\n实现 Knuth-Plass 最优断行。\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("tasks/Pdf.md"),
+            "---\ntitle: PDF 支持\nstatus: active\npriority: 2\ntags: [rust/pdf]\n---\n接入 hayro 原生 PDF 栅格化。\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("tasks/Old.md"),
+            "---\ntitle: 归档草稿\nstatus: archived\npriority: 1\ntags: [draft]\n---\n旧方案草稿。\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Roadmap.base"),
+            r#"
+filters:
+  and:
+    - file.inFolder("tasks")
+    - status != "archived"
+formulas:
+  score: 'priority * 10 + (status == "done" ? 50 : 0)'
+properties:
+  formula.score:
+    displayName: 综合分
+views:
+  - type: table
+    name: 活跃任务表
+    order:
+      - file.name
+      - status
+      - priority
+      - formula.score
+    sort:
+      - property: formula.score
+        direction: DESC
+    summaries:
+      priority: Average
+      formula.score: Sum
+  - type: kanban
+    name: 看板视图
+    groupBy:
+      property: status
+      direction: ASC
+    order:
+      - file.name
+      - priority
+"#,
+        )
+        .unwrap();
+
+        let vault = VaultIndex::build(dir.clone());
+        let yaml = fs::read_to_string(dir.join("Roadmap.base")).unwrap();
+
+        // Table view: 2 non-archived tasks sorted by formula.score DESC (80 then 20)
+        let views = evaluate_base_yaml(&yaml, &vault, Some("活跃任务表"), false, 0..1);
+        assert_eq!(views.len(), 1);
+        let tv = &views[0];
+        assert_eq!(tv.view_type, BaseViewType::Table);
+        assert_eq!(tv.total_rows, 2);
+        assert_eq!(tv.groups[0].rows[0].cells[3], "80");
+        assert_eq!(tv.groups[0].rows[1].cells[3], "20");
+        assert_eq!(tv.summaries[2].as_deref(), Some("Avg: 2.5"));
+        assert_eq!(tv.summaries[3].as_deref(), Some("Sum: 100"));
+
+        // Kanban view: grouped into `active` and `done`
+        let kviews = evaluate_base_yaml(&yaml, &vault, Some("看板视图"), false, 0..1);
+        assert_eq!(kviews[0].view_type, BaseViewType::Kanban);
+        assert_eq!(kviews[0].groups.len(), 2);
+
+        // Query block: tag:#rust -status archived
+        let q = evaluate_query_block("tag:#rust path:tasks -归档", &vault, 0..1);
+        assert_eq!(q.total_matches, 2);
 
         let _ = fs::remove_dir_all(&dir);
     }

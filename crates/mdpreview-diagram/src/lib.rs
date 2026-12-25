@@ -1,21 +1,14 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use mermaid_rs_renderer::{LayoutConfig, RenderOptions, Theme, render_with_options};
 
-static SVG_FONT_RESOLVER: OnceLock<usvg::FontdbResolver> = OnceLock::new();
+pub mod canvas;
+pub mod font_resolver;
+pub mod pdf;
 
-fn svg_font_resolver() -> &'static usvg::FontdbResolver {
-    SVG_FONT_RESOLVER.get_or_init(|| {
-        usvg::FontdbResolver::new(|| {
-            let mut db = usvg::fontdb::Database::new();
-            db.load_system_fonts();
-            db.set_sans_serif_family("Noto Sans CJK SC");
-            db.set_serif_family("Noto Serif CJK SC");
-            db.set_monospace_family("JetBrains Mono");
-            db
-        })
-    })
-}
+pub use canvas::{CanvasDocument, load_canvas_file, render_canvas_svg};
+pub use font_resolver::svg_font_resolver;
+pub use pdf::{PdfEmbedSpec, RenderedPdfPage, parse_pdf_subpath, render_pdf_bytes, render_pdf_file};
 
 #[derive(Debug, Clone)]
 pub struct DiagramSvg {
@@ -63,7 +56,7 @@ fn mdpreview_mermaid_theme(dark_mode: bool) -> Theme {
 }
 
 /// Render a Mermaid diagram natively in pure Rust to an outlined `usvg::Tree`
-/// (with system fontdb outlining CJK & Latin labels into vector paths).
+/// using our unified disk-cached `fontique` SVG font resolver.
 pub fn render_mermaid_svg(source: &str, dark_mode: bool) -> Result<DiagramSvg, String> {
     let opts = RenderOptions {
         theme: mdpreview_mermaid_theme(dark_mode),
@@ -124,5 +117,69 @@ flowchart LR
 "#;
         let diag = render_mermaid_svg(src, true).expect("mermaid svg");
         assert!(diag.width > 100.0 && diag.height > 30.0);
+    }
+
+    #[test]
+    fn renders_json_canvas_1_0_with_groups_cards_and_edges() {
+        let json = r###"{
+            "nodes": [
+                {"id": "g1", "type": "group", "x": -20, "y": -20, "width": 520, "height": 220, "color": "5", "label": "排版核心"},
+                {"id": "n1", "type": "text", "x": 0, "y": 20, "width": 200, "height": 120, "color": "4", "text": "## K-P 断行\n中西文混排标点挤压与最优行宽平衡"},
+                {"id": "n2", "type": "file", "x": 280, "y": 20, "width": 190, "height": 110, "color": "6", "file": "notes/Architecture.md", "subpath": "#显示列表"}
+            ],
+            "edges": [
+                {"id": "e1", "fromNode": "n1", "fromSide": "right", "toNode": "n2", "toSide": "left", "label": "输出 DisplayList", "color": "2"}
+            ]
+        }"###;
+        let diag = render_canvas_svg(json, true).expect("canvas svg");
+        assert!(diag.width > 500.0 && diag.height > 200.0);
+    }
+
+    #[test]
+    fn renders_minimal_pdf_page_via_hayro() {
+        // Minimal valid 1-page PDF with Helvetica text and a stroked colored box
+        let pdf = build_minimal_test_pdf();
+        let (pages, spec) = render_pdf_bytes(&pdf, Some("page=1"), 1.5, false).expect("hayro pdf");
+        assert_eq!(spec.start_page, 1);
+        assert_eq!(pages.len(), 1);
+        assert!(pages[0].pixmap.width() > 200);
+        assert!(pages[0].pixmap.height() > 100);
+    }
+
+    fn build_minimal_test_pdf() -> Vec<u8> {
+        let stream = "0.15 0.35 0.78 rg 24 24 252 132 re f 1 1 1 rg BT /F1 18 Tf 44 100 Td (mdpreview hayro PDF) Tj ET";
+        let mut pdf = Vec::new();
+        let mut offsets = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+
+        let objs = vec![
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string(),
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_string(),
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 180] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n".to_string(),
+            "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_string(),
+            format!(
+                "5 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+                stream.len(),
+                stream
+            ),
+        ];
+
+        for obj in objs {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(obj.as_bytes());
+        }
+        let xref_pos = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes());
+        for off in offsets {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+                6, xref_pos
+            )
+            .as_bytes(),
+        );
+        pdf
     }
 }

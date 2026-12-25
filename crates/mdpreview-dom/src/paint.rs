@@ -538,31 +538,38 @@ fn paint_inline_cache(
                 builder.svg(isvg.tree.clone(), r, tint);
             }
 
-            if !meta.glyphs.is_empty() {
+            if let Some(first_g) = meta.first_glyph {
                 let same_run = active_run.as_ref().is_some_and(|r| {
                     r.font.data.id() == meta.font.data.id()
                         && r.font.index == meta.font.index
                         && (r.font_size - meta.font_size).abs() < 0.01
                         && r.color == meta.color
-                        && r.normalized_coords == meta.normalized_coords
+                        && r.normalized_coords.as_slice() == &*meta.normalized_coords
                 });
                 if !same_run {
                     flush_run(&mut active_run, builder);
                     active_run = Some(ActiveRun {
                         font: meta.font.clone(),
                         font_size: meta.font_size,
-                        normalized_coords: meta.normalized_coords.clone(),
+                        normalized_coords: meta.normalized_coords.to_vec(),
                         color: meta.color,
                         glyphs: Vec::new(),
                     });
                 }
                 if let Some(run) = active_run.as_mut() {
-                    for g in &meta.glyphs {
-                        run.glyphs.push(PositionedGlyph {
-                            id: g.id,
-                            x: gx + g.x_offset,
-                            y: baseline_y + meta.baseline_shift - g.y_offset,
-                        });
+                    run.glyphs.push(PositionedGlyph {
+                        id: first_g.id,
+                        x: gx + first_g.x_offset,
+                        y: baseline_y + meta.baseline_shift - first_g.y_offset,
+                    });
+                    if let Some(ref extras) = meta.extra_glyphs {
+                        for g in extras.iter() {
+                            run.glyphs.push(PositionedGlyph {
+                                id: g.id,
+                                x: gx + g.x_offset,
+                                y: baseline_y + meta.baseline_shift - g.y_offset,
+                            });
+                        }
                     }
                 }
             }
@@ -575,7 +582,7 @@ fn paint_inline_cache(
                         line_bottom,
                         hm.font.clone(),
                         hm.font_size,
-                        hm.normalized_coords.clone(),
+                        hm.normalized_coords.to_vec(),
                         meta.color,
                         vec![PositionedGlyph {
                             id: hm.glyph_id,

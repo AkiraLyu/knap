@@ -138,6 +138,86 @@ pub enum OfmBlock {
         children: Vec<OfmBlock>,
         span: Range<usize>,
     },
+    /// Embedded or directly opened JSON Canvas 1.0 document (`![[diagram.canvas]]`).
+    CanvasEmbed {
+        path: String,
+        title: Option<String>,
+        width: Option<u32>,
+        height: Option<u32>,
+        span: Range<usize>,
+    },
+    /// Embedded or directly opened PDF document (`![[paper.pdf#page=2]]`).
+    PdfEmbed {
+        path: String,
+        title: Option<String>,
+        subpath: Option<String>,
+        width: Option<u32>,
+        height: Option<u32>,
+        all_pages: bool,
+        span: Range<usize>,
+    },
+    /// Evaluated Obsidian Bases view (`.base` file embed or fenced ` ```base ` block).
+    BaseView(BaseViewData),
+    /// Evaluated Obsidian ` ```query ` embedded search block.
+    QueryResults(QueryBlockData),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseViewType {
+    Table,
+    Cards,
+    List,
+    Kanban,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BaseColumnSpec {
+    pub key: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BaseRowData {
+    /// Vault-relative path (used for wikilink click navigation).
+    pub note_path: String,
+    pub note_title: String,
+    /// Values aligned 1:1 with `BaseViewData::columns`.
+    pub cells: Vec<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BaseGroupData {
+    pub group_label: Option<String>,
+    pub rows: Vec<BaseRowData>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BaseViewData {
+    pub view_name: String,
+    pub view_type: BaseViewType,
+    pub columns: Vec<BaseColumnSpec>,
+    pub groups: Vec<BaseGroupData>,
+    /// Optional summary footer text aligned 1:1 with `columns`.
+    pub summaries: Vec<Option<String>>,
+    pub total_rows: usize,
+    pub error: Option<String>,
+    pub span: Range<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryMatchItem {
+    pub note_path: String,
+    pub note_title: String,
+    pub snippets: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryBlockData {
+    pub query: String,
+    pub matches: Vec<QueryMatchItem>,
+    pub total_matches: usize,
+    pub span: Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -3,7 +3,8 @@ pub mod inline;
 pub mod parser;
 
 pub use ast::{
-    AnchorTarget, CalloutFold, FootnoteDef, Frontmatter, ListItem, OfmBlock, OfmDocument,
-    OfmInline, PropertyValue, TableAlign, TocEntry,
+    AnchorTarget, BaseColumnSpec, BaseGroupData, BaseRowData, BaseViewData, BaseViewType,
+    CalloutFold, FootnoteDef, Frontmatter, ListItem, OfmBlock, OfmDocument, OfmInline,
+    PropertyValue, QueryBlockData, QueryMatchItem, TableAlign, TocEntry,
 };
 pub use parser::{ParseOptions, parse_ofm};

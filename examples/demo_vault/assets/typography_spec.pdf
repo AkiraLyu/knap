@@ -1,0 +1,96 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 560 320] /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> /Contents 8 0 R >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 560 320] /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> /Contents 9 0 R >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+8 0 obj
+<< /Length 1155 >>
+stream
+0.96 0.97 0.99 rg 0 0 560 320 re f
+0.11 0.14 0.21 rg 0 248 560 72 re f
+0.48 0.64 0.97 rg 0 245 560 3 re f
+1 1 1 rg BT /F2 20 Tf 28 278 Td (mdpreview Typography Specification) Tj ET
+0.68 0.76 0.92 rg BT /F1 11 Tf 28 258 Td (Page 1 of 2  |  Pure-Rust hayro PDF Rasterizer Verification) Tj ET
+0.15 0.17 0.22 rg BT /F2 13 Tf 28 214 Td (1. Core Pipeline Overview) Tj ET
+0.28 0.31 0.38 rg BT /F1 11 Tf 28 192 Td (Zero Electron, zero Chromium, zero WebView - 100% native Rust stack:) Tj ET
+0.28 0.31 0.38 rg BT /F3 10.5 Tf 28 172 Td (OFM AST -> Vault Index -> Stylo 0.26 -> Taffy 0.17 -> K-P -> vello_cpu) Tj ET
+0.90 0.92 0.96 rg 28 42 504 106 re f
+0.18 0.37 0.82 RG 1.2 w 28 42 504 106 re S
+0.18 0.37 0.82 rg BT /F2 12 Tf 44 122 Td (Book-Grade CJK + Latin Knuth-Plass Features) Tj ET
+0.22 0.25 0.30 rg BT /F1 10.5 Tf 44 100 Td (- CLReq kinsoku line-start / line-end prohibitions & yakumono compression) Tj ET
+0.22 0.25 0.30 rg BT /F1 10.5 Tf 44 80 Td (- Automatic Pangu elastic spacing between Han ideographs and Latin runs) Tj ET
+0.22 0.25 0.30 rg BT /F1 10.5 Tf 44 60 Td (- Optical hanging punctuation and hypher Liang hyphenation with 3-stage fallback) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Length 1884 >>
+stream
+0.98 0.98 0.97 rg 0 0 560 320 re f
+0.13 0.22 0.44 rg 0 258 560 62 re f
+0.34 0.71 0.51 rg 0 255 560 3 re f
+1 1 1 rg BT /F2 17 Tf 28 284 Td (Page 2: Knuth-Plass Badness & Latency Profile) Tj ET
+0.75 0.84 0.98 rg BT /F1 10.5 Tf 28 266 Td (Embedded directly via ![[typography_spec.pdf#page=2|640]] using pure-Rust hayro 0.10) Tj ET
+1 1 1 rg 24 30 250 206 re f
+0.82 0.84 0.88 RG 1 w 24 30 250 206 re S
+0.14 0.16 0.20 rg BT /F2 12 Tf 38 214 Td (Pre-Layout Stage Timings) Tj ET
+0.30 0.33 0.38 rg BT /F1 9.5 Tf 38 186 Td (OFM Parse + Vault) Tj ET
+0.20 0.48 0.88 rg 146 182 28 12 re f
+0.20 0.48 0.88 rg BT /F3 9 Tf 180 185 Td (0.9 ms) Tj ET
+0.30 0.33 0.38 rg BT /F1 9.5 Tf 38 156 Td (Stylo CSS Cascade) Tj ET
+0.46 0.36 0.86 rg 146 152 34 12 re f
+0.46 0.36 0.86 rg BT /F3 9 Tf 186 155 Td (1.1 ms) Tj ET
+0.30 0.33 0.38 rg BT /F1 9.5 Tf 38 126 Td (Taffy + K-P Solve) Tj ET
+0.18 0.65 0.46 rg 146 122 86 12 re f
+0.18 0.65 0.46 rg BT /F3 9 Tf 236 125 Td (14 ms) Tj ET
+0.30 0.33 0.38 rg BT /F1 9.5 Tf 38 96 Td (SVG Font Cache Hit) Tj ET
+0.85 0.50 0.15 rg 146 92 22 12 re f
+0.85 0.50 0.15 rg BT /F3 9 Tf 174 95 Td (< 1 ms) Tj ET
+0.30 0.33 0.38 rg BT /F1 9.5 Tf 38 66 Td (DisplayList Build) Tj ET
+0.16 0.58 0.68 rg 146 62 18 12 re f
+0.16 0.58 0.68 rg BT /F3 9 Tf 170 65 Td (0.1 ms) Tj ET
+0.45 0.48 0.54 rg BT /F1 8.5 Tf 38 42 Td (Measured on Linux x86_64 Release build) Tj ET
+1 1 1 rg 286 30 250 206 re f
+0.82 0.84 0.88 RG 1 w 286 30 250 206 re S
+0.14 0.16 0.20 rg BT /F2 12 Tf 300 214 Td (Cubic Line Badness Curve) Tj ET
+0.45 0.48 0.54 RG 1 w 314 72 m 514 72 l S
+0.45 0.48 0.54 RG 1 w 414 72 m 414 196 l S
+0.85 0.26 0.34 RG 2.2 w 330 186 m 355 122 385 76 414 72 c 443 76 473 122 498 186 c S
+0.18 0.65 0.46 rg 410 68 8 8 re f
+0.30 0.33 0.38 rg BT /F3 9 Tf 308 54 Td (r = -1.0       r = 0.0       r = +1.0) Tj ET
+0.45 0.48 0.54 rg BT /F1 8.5 Tf 300 40 Td (b = min(10000, floor(100 * |r|^3 + 0.5))) Tj ET
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000267 00000 n 
+0000000413 00000 n 
+0000000483 00000 n 
+0000000558 00000 n 
+0000000626 00000 n 
+0000001833 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+3769
+%%EOF

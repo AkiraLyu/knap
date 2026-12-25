@@ -1,0 +1,113 @@
+{
+  "nodes": [
+    {
+      "id": "grp-frontend",
+      "type": "group",
+      "x": -20,
+      "y": -20,
+      "width": 520,
+      "height": 230,
+      "color": "5",
+      "label": "解析与知识库层 (mdpreview-ofm / vault)"
+    },
+    {
+      "id": "grp-render",
+      "type": "group",
+      "x": 540,
+      "y": -20,
+      "width": 480,
+      "height": 230,
+      "color": "4",
+      "label": "排版与矢量渲染层 (Stylo / Taffy / K-P / vello_cpu)"
+    },
+    {
+      "id": "n-ofm",
+      "type": "text",
+      "x": 0,
+      "y": 24,
+      "width": 215,
+      "height": 150,
+      "color": "6",
+      "text": "## OFM 语义树\n保留源码字节偏移，完整支持 Frontmatter、Callouts、行内公式与自定义任务状态。"
+    },
+    {
+      "id": "n-vault",
+      "type": "text",
+      "x": 260,
+      "y": 24,
+      "width": 220,
+      "height": 150,
+      "color": "2",
+      "text": "## Vault 与 Bases\n最短路径索引、循环截断转嵌、YAML 公式求值与多视图投影。"
+    },
+    {
+      "id": "n-kp",
+      "type": "file",
+      "x": 564,
+      "y": 24,
+      "width": 205,
+      "height": 150,
+      "color": "4",
+      "file": "notes/Architecture.md",
+      "subpath": "#显示列表"
+    },
+    {
+      "id": "n-hayro",
+      "type": "text",
+      "x": 798,
+      "y": 24,
+      "width": 202,
+      "height": 150,
+      "color": "1",
+      "text": "## 零浏览器富媒体\nlatex-rust、Mermaid、JSON Canvas 与 hayro PDF 统一汇聚至 DisplayList。"
+    },
+    {
+      "id": "n-spec",
+      "type": "link",
+      "x": 340,
+      "y": 250,
+      "width": 340,
+      "height": 84,
+      "color": "3",
+      "url": "https://jsoncanvas.org/spec/1.0/"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "fromNode": "n-ofm",
+      "fromSide": "right",
+      "toNode": "n-vault",
+      "toSide": "left",
+      "label": "AST",
+      "color": "5"
+    },
+    {
+      "id": "e2",
+      "fromNode": "n-vault",
+      "fromSide": "right",
+      "toNode": "n-kp",
+      "toSide": "left",
+      "label": "展开转嵌",
+      "color": "2"
+    },
+    {
+      "id": "e3",
+      "fromNode": "n-kp",
+      "fromSide": "right",
+      "toNode": "n-hayro",
+      "toSide": "left",
+      "label": "瓦片合成",
+      "color": "4"
+    },
+    {
+      "id": "e4",
+      "fromNode": "n-spec",
+      "fromSide": "top",
+      "toNode": "n-vault",
+      "toSide": "bottom",
+      "label": "Canvas 1.0",
+      "color": "3"
+    }
+  ]
+}

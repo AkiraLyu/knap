@@ -1,6 +1,10 @@
 ---
 title: 渲染管线与数学模型
 aliases: [PipelineSpec]
+module: mdpreview-render
+status: done
+priority: 5
+tags: [rust/render, display-list]
 ---
 
 # 渲染管线设计

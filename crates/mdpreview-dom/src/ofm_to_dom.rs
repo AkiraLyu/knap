@@ -1,9 +1,12 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use mdpreview_diagram::{load_svg_file, render_mermaid_svg};
+use mdpreview_diagram::{load_canvas_file, load_svg_file, render_mermaid_svg, render_pdf_file};
 use mdpreview_math::{MacroEnv, render_math_svg};
-use mdpreview_ofm::{CalloutFold, OfmBlock, OfmDocument, OfmInline, PropertyValue, TableAlign};
+use mdpreview_ofm::{
+    BaseViewData, BaseViewType, CalloutFold, OfmBlock, OfmDocument, OfmInline, PropertyValue,
+    QueryBlockData, TableAlign,
+};
 use mdpreview_render::decode_image_to_pixmap;
 
 use crate::highlight::highlight_code;
@@ -516,7 +519,440 @@ fn append_block(
             }
             tree.append_child(parent, wrap);
         }
+        OfmBlock::CanvasEmbed {
+            path,
+            title,
+            width,
+            height,
+            ..
+        } => {
+            let wrap = tree.alloc_element("section");
+            tree.add_class(wrap, "canvas-embed");
+            let hdr = tree.alloc_element("div");
+            tree.add_class(hdr, "embed-meta-header");
+            let label = title.as_deref().unwrap_or("Canvas");
+            let ht = tree.alloc_text(format!("◇ CANVAS · {label}"));
+            tree.append_child(hdr, ht);
+            tree.append_child(wrap, hdr);
+
+            match load_canvas_file(Path::new(path), dark_mode) {
+                Ok(diag) => {
+                    let fig = tree.alloc_element("figure");
+                    tree.add_class(fig, "canvas-figure");
+                    if let Some(el) = tree.node_mut(fig).as_element_mut() {
+                        el.replaced = Some(ReplacedBox {
+                            kind: ReplacedKind::Svg {
+                                tree: diag.tree,
+                                tint_with_text_color: false,
+                                center: true,
+                            },
+                            intrinsic_w: diag.width,
+                            intrinsic_h: diag.height,
+                            explicit_w: width.map(|w| w as f32),
+                            explicit_h: height.map(|h| h as f32),
+                        });
+                    }
+                    tree.append_child(wrap, fig);
+                }
+                Err(err) => {
+                    let err_div = tree.alloc_element("div");
+                    tree.add_class(err_div, "embed-error");
+                    let et = tree.alloc_text(err);
+                    tree.append_child(err_div, et);
+                    tree.append_child(wrap, err_div);
+                }
+            }
+            tree.append_child(parent, wrap);
+        }
+        OfmBlock::PdfEmbed {
+            path,
+            title,
+            subpath,
+            width,
+            height,
+            all_pages,
+            ..
+        } => {
+            let wrap = tree.alloc_element("section");
+            tree.add_class(wrap, "pdf-embed");
+            let label = title.as_deref().unwrap_or("PDF");
+
+            match render_pdf_file(Path::new(path), subpath.as_deref(), 2.0, *all_pages) {
+                Ok((pages, spec)) => {
+                    let total = pages.first().map_or(0, |p| p.total_pages);
+                    let page_desc = if spec.start_page == spec.end_page {
+                        format!("Page {} / {total}", spec.start_page)
+                    } else {
+                        format!("Pages {}–{} / {total}", spec.start_page, spec.end_page)
+                    };
+                    let hdr = tree.alloc_element("div");
+                    tree.add_class(hdr, "embed-meta-header");
+                    let ht = tree.alloc_text(format!("▤ PDF · {label} · {page_desc}"));
+                    tree.append_child(hdr, ht);
+                    tree.append_child(wrap, hdr);
+
+                    let height_override = height.or(spec.height_hint);
+                    for page in pages {
+                        let fig = tree.alloc_element("figure");
+                        tree.add_class(fig, "pdf-page");
+                        if let Some(el) = tree.node_mut(fig).as_element_mut() {
+                            el.replaced = Some(ReplacedBox {
+                                kind: ReplacedKind::Image {
+                                    pixmap: page.pixmap,
+                                    center: true,
+                                },
+                                intrinsic_w: page.logical_width,
+                                intrinsic_h: page.logical_height,
+                                explicit_w: width.map(|w| w as f32),
+                                explicit_h: height_override.map(|h| h as f32),
+                            });
+                        }
+                        tree.append_child(wrap, fig);
+                    }
+                }
+                Err(err) => {
+                    let hdr = tree.alloc_element("div");
+                    tree.add_class(hdr, "embed-meta-header");
+                    let ht = tree.alloc_text(format!("▤ PDF · {label}"));
+                    tree.append_child(hdr, ht);
+                    tree.append_child(wrap, hdr);
+
+                    let err_div = tree.alloc_element("div");
+                    tree.add_class(err_div, "embed-error");
+                    let et = tree.alloc_text(err);
+                    tree.append_child(err_div, et);
+                    tree.append_child(wrap, err_div);
+                }
+            }
+            tree.append_child(parent, wrap);
+        }
+        OfmBlock::BaseView(base) => {
+            append_base_view(tree, parent, base);
+        }
+        OfmBlock::QueryResults(q) => {
+            append_query_results(tree, parent, q);
+        }
     }
+}
+
+fn append_base_view(tree: &mut DomTree, parent: NodeId, base: &BaseViewData) {
+    let section = tree.alloc_element("section");
+    tree.add_class(section, "bases-view");
+    let kind_cls = match base.view_type {
+        BaseViewType::Table => "bases-table-view",
+        BaseViewType::Cards => "bases-cards-view",
+        BaseViewType::List => "bases-list-view",
+        BaseViewType::Kanban => "bases-kanban-view",
+    };
+    tree.add_class(section, kind_cls);
+
+    // Header bar
+    let hdr = tree.alloc_element("div");
+    tree.add_class(hdr, "bases-header");
+    let title_div = tree.alloc_element("div");
+    tree.add_class(title_div, "bases-title");
+    let kind_tag = match base.view_type {
+        BaseViewType::Table => "TABLE",
+        BaseViewType::Cards => "CARDS",
+        BaseViewType::List => "LIST",
+        BaseViewType::Kanban => "KANBAN",
+    };
+    let title_t = tree.alloc_text(format!("▦ {}  ·  {kind_tag}", base.view_name));
+    tree.append_child(title_div, title_t);
+    tree.append_child(hdr, title_div);
+
+    let count_div = tree.alloc_element("div");
+    tree.add_class(count_div, "bases-count");
+    let count_t = tree.alloc_text(format!("{} items", base.total_rows));
+    tree.append_child(count_div, count_t);
+    tree.append_child(hdr, count_div);
+    tree.append_child(section, hdr);
+
+    if let Some(ref err) = base.error {
+        let err_div = tree.alloc_element("div");
+        tree.add_class(err_div, "embed-error");
+        let et = tree.alloc_text(err.clone());
+        tree.append_child(err_div, et);
+        tree.append_child(section, err_div);
+        tree.append_child(parent, section);
+        return;
+    }
+
+    match base.view_type {
+        BaseViewType::Table => append_base_table(tree, section, base),
+        BaseViewType::Cards => append_base_cards(tree, section, base),
+        BaseViewType::List => append_base_list(tree, section, base),
+        BaseViewType::Kanban => append_base_kanban(tree, section, base),
+    }
+
+    tree.append_child(parent, section);
+}
+
+fn append_note_link(tree: &mut DomTree, parent: NodeId, note_path: &str, label: &str, extra_cls: Option<&str>) {
+    let a = tree.alloc_element("a");
+    tree.add_class(a, "internal-link");
+    if let Some(cls) = extra_cls {
+        tree.add_class(a, cls);
+    }
+    if let Some(el) = tree.node_mut(a).as_element_mut() {
+        el.link_dest = Some(format!("wikilink:{note_path}"));
+    }
+    let t = tree.alloc_text(label.to_string());
+    tree.append_child(a, t);
+    tree.append_child(parent, a);
+}
+
+fn append_base_table(tree: &mut DomTree, parent: NodeId, base: &BaseViewData) {
+    let table = tree.alloc_element("table");
+    tree.add_class(table, "bases-table");
+
+    if !base.columns.is_empty() {
+        let thead = tree.alloc_element("thead");
+        let tr = tree.alloc_element("tr");
+        for col in &base.columns {
+            let th = tree.alloc_element("th");
+            let t = tree.alloc_text(col.display_name.clone());
+            tree.append_child(th, t);
+            tree.append_child(tr, th);
+        }
+        tree.append_child(thead, tr);
+        tree.append_child(table, thead);
+    }
+
+    let tbody = tree.alloc_element("tbody");
+    for group in &base.groups {
+        if let Some(ref glabel) = group.group_label {
+            let gtr = tree.alloc_element("tr");
+            tree.add_class(gtr, "bases-group-row");
+            let gtd = tree.alloc_element("td");
+            let gt = tree.alloc_text(format!("{glabel} ({})", group.rows.len()));
+            tree.append_child(gtd, gt);
+            tree.append_child(gtr, gtd);
+            tree.append_child(tbody, gtr);
+        }
+        for row in &group.rows {
+            let tr = tree.alloc_element("tr");
+            for (ci, val) in row.cells.iter().enumerate() {
+                let td = tree.alloc_element("td");
+                let col_key = base.columns.get(ci).map_or("", |c| c.key.as_str());
+                if matches!(col_key, "file.name" | "file.basename" | "file.title")
+                    || (ci == 0 && col_key.starts_with("file."))
+                {
+                    let display = if val.is_empty() {
+                        row.note_title.as_str()
+                    } else {
+                        val.as_str()
+                    };
+                    append_note_link(tree, td, &row.note_path, display, None);
+                } else {
+                    let t = tree.alloc_text(if val.is_empty() { "—" } else { val.as_str() }.to_string());
+                    tree.append_child(td, t);
+                }
+                tree.append_child(tr, td);
+            }
+            tree.append_child(tbody, tr);
+        }
+    }
+
+    if base.summaries.iter().any(Option::is_some) {
+        let str_row = tree.alloc_element("tr");
+        tree.add_class(str_row, "bases-summary-row");
+        for sum in &base.summaries {
+            let td = tree.alloc_element("td");
+            let t = tree.alloc_text(sum.as_deref().unwrap_or("").to_string());
+            tree.append_child(td, t);
+            tree.append_child(str_row, td);
+        }
+        tree.append_child(tbody, str_row);
+    }
+
+    tree.append_child(table, tbody);
+    tree.append_child(parent, table);
+}
+
+fn append_base_cards(tree: &mut DomTree, parent: NodeId, base: &BaseViewData) {
+    for group in &base.groups {
+        if let Some(ref glabel) = group.group_label {
+            let gh = tree.alloc_element("div");
+            tree.add_class(gh, "bases-group-heading");
+            let gt = tree.alloc_text(format!("{glabel} · {}", group.rows.len()));
+            tree.append_child(gh, gt);
+            tree.append_child(parent, gh);
+        }
+        let grid = tree.alloc_element("div");
+        tree.add_class(grid, "bases-cards-grid");
+        for row in &group.rows {
+            append_single_base_card(tree, grid, base, row);
+        }
+        tree.append_child(parent, grid);
+    }
+}
+
+fn append_base_kanban(tree: &mut DomTree, parent: NodeId, base: &BaseViewData) {
+    let board = tree.alloc_element("div");
+    tree.add_class(board, "bases-kanban-board");
+    for group in &base.groups {
+        let col = tree.alloc_element("div");
+        tree.add_class(col, "bases-kanban-col");
+
+        let chdr = tree.alloc_element("div");
+        tree.add_class(chdr, "bases-kanban-col-header");
+        let label = group.group_label.as_deref().unwrap_or("Items");
+        let ht = tree.alloc_text(format!("{label}  ({})", group.rows.len()));
+        tree.append_child(chdr, ht);
+        tree.append_child(col, chdr);
+
+        for row in &group.rows {
+            append_single_base_card(tree, col, base, row);
+        }
+        tree.append_child(board, col);
+    }
+    tree.append_child(parent, board);
+}
+
+fn append_single_base_card(
+    tree: &mut DomTree,
+    parent: NodeId,
+    base: &BaseViewData,
+    row: &mdpreview_ofm::BaseRowData,
+) {
+    let card = tree.alloc_element("div");
+    tree.add_class(card, "bases-card");
+
+    let title_p = tree.alloc_element("div");
+    tree.add_class(title_p, "bases-card-title");
+    append_note_link(tree, title_p, &row.note_path, &row.note_title, None);
+    tree.append_child(card, title_p);
+
+    for (ci, col) in base.columns.iter().enumerate() {
+        if matches!(col.key.as_str(), "file.name" | "file.basename" | "file.title") {
+            continue;
+        }
+        let val = row.cells.get(ci).map(String::as_str).unwrap_or("");
+        if val.is_empty() {
+            continue;
+        }
+        let prop_row = tree.alloc_element("div");
+        tree.add_class(prop_row, "bases-card-prop");
+        let pt = tree.alloc_text(format!("{}: {val}", col.display_name));
+        tree.append_child(prop_row, pt);
+        tree.append_child(card, prop_row);
+    }
+
+    if !row.tags.is_empty() {
+        let tags_line = tree.alloc_element("div");
+        tree.add_class(tags_line, "bases-card-tags");
+        for (ti, tag) in row.tags.iter().take(4).enumerate() {
+            if ti > 0 {
+                let sp = tree.alloc_text(" ".to_string());
+                tree.append_child(tags_line, sp);
+            }
+            let span = tree.alloc_element("span");
+            tree.add_class(span, "tag");
+            let tt = tree.alloc_text(format!("#{tag}"));
+            tree.append_child(span, tt);
+            tree.append_child(tags_line, span);
+        }
+        tree.append_child(card, tags_line);
+    }
+
+    tree.append_child(parent, card);
+}
+
+fn append_base_list(tree: &mut DomTree, parent: NodeId, base: &BaseViewData) {
+    let list_wrap = tree.alloc_element("div");
+    tree.add_class(list_wrap, "bases-list");
+    for group in &base.groups {
+        if let Some(ref glabel) = group.group_label {
+            let gh = tree.alloc_element("div");
+            tree.add_class(gh, "bases-group-heading");
+            let gt = tree.alloc_text(format!("{glabel} · {}", group.rows.len()));
+            tree.append_child(gh, gt);
+            tree.append_child(list_wrap, gh);
+        }
+        for row in &group.rows {
+            let item = tree.alloc_element("div");
+            tree.add_class(item, "bases-list-item");
+            let bullet = tree.alloc_text("• ".to_string());
+            tree.append_child(item, bullet);
+            append_note_link(tree, item, &row.note_path, &row.note_title, None);
+
+            let mut extras = Vec::new();
+            for (ci, col) in base.columns.iter().enumerate() {
+                if matches!(col.key.as_str(), "file.name" | "file.basename" | "file.title") {
+                    continue;
+                }
+                if let Some(v) = row.cells.get(ci) {
+                    if !v.is_empty() {
+                        extras.push(format!("{}: {v}", col.display_name));
+                    }
+                }
+            }
+            if !extras.is_empty() {
+                let meta = tree.alloc_element("span");
+                tree.add_class(meta, "bases-list-meta");
+                let mt = tree.alloc_text(format!("  —  {}", extras.join(" · ")));
+                tree.append_child(meta, mt);
+                tree.append_child(item, meta);
+            }
+            tree.append_child(list_wrap, item);
+        }
+    }
+    tree.append_child(parent, list_wrap);
+}
+
+fn append_query_results(tree: &mut DomTree, parent: NodeId, q: &QueryBlockData) {
+    let sec = tree.alloc_element("section");
+    tree.add_class(sec, "internal-query");
+
+    let hdr = tree.alloc_element("div");
+    tree.add_class(hdr, "internal-query-header");
+    let left = tree.alloc_element("div");
+    tree.add_class(left, "internal-query-title");
+    let lt = tree.alloc_text(format!("⌕ Query: {}", q.query));
+    tree.append_child(left, lt);
+    tree.append_child(hdr, left);
+
+    let right = tree.alloc_element("div");
+    tree.add_class(right, "bases-count");
+    let rt = tree.alloc_text(format!("{} matches", q.total_matches));
+    tree.append_child(right, rt);
+    tree.append_child(hdr, right);
+    tree.append_child(sec, hdr);
+
+    if q.matches.is_empty() {
+        let empty = tree.alloc_element("div");
+        tree.add_class(empty, "internal-query-snippet");
+        let et = tree.alloc_text("No matching notes found in vault.".to_string());
+        tree.append_child(empty, et);
+        tree.append_child(sec, empty);
+    } else {
+        for m in &q.matches {
+            let item = tree.alloc_element("div");
+            tree.add_class(item, "internal-query-item");
+
+            let title_div = tree.alloc_element("div");
+            tree.add_class(title_div, "internal-query-match-title");
+            append_note_link(tree, title_div, &m.note_path, &m.note_title, None);
+            let path_span = tree.alloc_element("span");
+            tree.add_class(path_span, "bases-list-meta");
+            let pt = tree.alloc_text(format!("  ({})", m.note_path));
+            tree.append_child(path_span, pt);
+            tree.append_child(title_div, path_span);
+            tree.append_child(item, title_div);
+
+            for snip in &m.snippets {
+                let sdiv = tree.alloc_element("div");
+                tree.add_class(sdiv, "internal-query-snippet");
+                let st = tree.alloc_text(snip.clone());
+                tree.append_child(sdiv, st);
+                tree.append_child(item, sdiv);
+            }
+            tree.append_child(sec, item);
+        }
+    }
+
+    tree.append_child(parent, sec);
 }
 
 fn single_image_in_paragraph(inlines: &[OfmInline]) -> Option<(&str, Option<u32>, Option<u32>)> {

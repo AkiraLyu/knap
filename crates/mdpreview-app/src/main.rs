@@ -9,11 +9,14 @@ use mdpreview_dom::{
     DocumentScene, HitRegion, PreviewEngine, RenderOptions, TocHitTarget, ViewportConfig,
     discover_vault_snippets,
 };
-use mdpreview_ofm::{OfmDocument, ParseOptions};
+use mdpreview_ofm::{Frontmatter, OfmBlock, OfmDocument, ParseOptions};
 use mdpreview_render::{
     DisplayList, OverlayRect, TileCache, composite_with_sidebar_to_png, render_to_png,
 };
-use mdpreview_vault::{VaultIndex, detect_vault_root, expand_document_embeds};
+use mdpreview_vault::{
+    EmbedStats, VaultIndex, detect_vault_root, evaluate_base_yaml, expand_document_embeds,
+    find_obsidian_vault_root,
+};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -121,11 +124,81 @@ fn load_css_files(paths: &[PathBuf]) -> Vec<String> {
     sheets
 }
 
+fn load_any_document(
+    path: &std::path::Path,
+    engine: &PreviewEngine,
+    vault: &VaultIndex,
+    strict_line_breaks: bool,
+) -> Result<(OfmDocument, EmbedStats), Box<dyn std::error::Error>> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let title = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Document")
+        .to_string();
+
+    let empty_doc = |blocks: Vec<OfmBlock>| OfmDocument {
+        frontmatter: Frontmatter {
+            title: Some(title.clone()),
+            ..Default::default()
+        },
+        blocks,
+        footnotes: Vec::new(),
+        toc: Vec::new(),
+        anchors: Default::default(),
+    };
+
+    match ext.as_str() {
+        "canvas" => Ok((
+            empty_doc(vec![OfmBlock::CanvasEmbed {
+                path: path.display().to_string(),
+                title: Some(title.clone()),
+                width: None,
+                height: None,
+                span: 0..0,
+            }]),
+            EmbedStats::default(),
+        )),
+        "pdf" => Ok((
+            empty_doc(vec![OfmBlock::PdfEmbed {
+                path: path.display().to_string(),
+                title: Some(title.clone()),
+                subpath: None,
+                width: None,
+                height: None,
+                all_pages: true,
+                span: 0..0,
+            }]),
+            EmbedStats::default(),
+        )),
+        "base" => {
+            let yaml = std::fs::read_to_string(path)?;
+            let views = evaluate_base_yaml(&yaml, vault, None, true, 0..yaml.len());
+            let blocks = views.into_iter().map(OfmBlock::BaseView).collect();
+            Ok((empty_doc(blocks), EmbedStats::default()))
+        }
+        _ => {
+            let markdown = std::fs::read_to_string(path)?;
+            let raw_doc = engine.parse_document(&markdown, strict_line_breaks);
+            let parse_opts = ParseOptions { strict_line_breaks };
+            Ok(expand_document_embeds(
+                &raw_doc,
+                Some(path),
+                vault,
+                &parse_opts,
+            ))
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let total_t0 = Instant::now();
     let cli = Cli::parse();
 
-    let markdown = std::fs::read_to_string(&cli.file)?;
     let css_paths = collect_css_paths(&cli.file, &cli.css_files, cli.no_snippets);
     let user_css = load_css_files(&css_paths);
 
@@ -134,19 +207,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let font_init_ms = t_engine0.elapsed().as_secs_f64() * 1000.0;
 
     let t_vault0 = Instant::now();
-    let vault_root = cli
-        .vault
-        .clone()
-        .unwrap_or_else(|| detect_vault_root(&cli.file));
-    let vault = VaultIndex::build(vault_root);
+    let vault = if let Some(explicit) = cli.vault.clone() {
+        VaultIndex::build(explicit)
+    } else if let Some(obs_root) = find_obsidian_vault_root(&cli.file) {
+        VaultIndex::build(obs_root)
+    } else {
+        // Standalone file outside any `.obsidian` vault: only index parent dir if file uses vault features
+        let needs_dir_index = cli
+            .file
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("base"))
+            || std::fs::read_to_string(&cli.file).is_ok_and(|s| {
+                s.contains("[[") || s.contains("```base") || s.contains("```query")
+            });
+        let parent = detect_vault_root(&cli.file);
+        if needs_dir_index {
+            VaultIndex::build(parent)
+        } else {
+            VaultIndex::empty(parent)
+        }
+    };
     let vault_ms = t_vault0.elapsed().as_secs_f64() * 1000.0;
 
     let t_parse0 = Instant::now();
-    let raw_doc = engine.parse_document(&markdown, cli.strict_line_breaks);
-    let parse_opts = ParseOptions {
-        strict_line_breaks: cli.strict_line_breaks,
-    };
-    let (doc, embed_stats) = expand_document_embeds(&raw_doc, Some(&cli.file), &vault, &parse_opts);
+    let (doc, embed_stats) =
+        load_any_document(&cli.file, &engine, &vault, cli.strict_line_breaks)?;
     let parse_ms = t_parse0.elapsed().as_secs_f64() * 1000.0;
 
     let zoom = cli.zoom.clamp(0.6, 2.5);
@@ -490,15 +576,12 @@ impl PreviewApp {
     }
 
     fn reload_from_disk(&mut self) {
-        if let Ok(md) = std::fs::read_to_string(&self.file_path) {
-            let raw = self
-                .engine
-                .parse_document(&md, self.opts.strict_line_breaks);
-            let parse_opts = ParseOptions {
-                strict_line_breaks: self.opts.strict_line_breaks,
-            };
-            let (expanded, _) =
-                expand_document_embeds(&raw, Some(&self.file_path), &self.vault, &parse_opts);
+        if let Ok((expanded, _)) = load_any_document(
+            &self.file_path,
+            &self.engine,
+            &self.vault,
+            self.opts.strict_line_breaks,
+        ) {
             self.doc = expanded;
         }
         let css_paths = collect_css_paths(&self.file_path, &self.cli_css_paths, self.no_snippets);
@@ -507,17 +590,14 @@ impl PreviewApp {
     }
 
     fn open_note(&mut self, target_path: PathBuf, anchor: Option<&str>, restore_scroll: Option<f32>) {
-        let Ok(md) = std::fs::read_to_string(&target_path) else {
+        let Ok((expanded, _)) = load_any_document(
+            &target_path,
+            &self.engine,
+            &self.vault,
+            self.opts.strict_line_breaks,
+        ) else {
             return;
         };
-        let raw = self
-            .engine
-            .parse_document(&md, self.opts.strict_line_breaks);
-        let parse_opts = ParseOptions {
-            strict_line_breaks: self.opts.strict_line_breaks,
-        };
-        let (expanded, _) =
-            expand_document_embeds(&raw, Some(&target_path), &self.vault, &parse_opts);
 
         self.file_path = target_path;
         self.doc = expanded;

@@ -1,0 +1,51 @@
+filters:
+  and:
+    - file.inFolder("notes")
+    - status != "archived"
+formulas:
+  weighted_score: 'priority * 20 + (status == "done" ? 40 : 10)'
+properties:
+  file.name:
+    displayName: 笔记文件
+  module:
+    displayName: 所属模块
+  status:
+    displayName: 状态
+  priority:
+    displayName: 优先级
+  formula.weighted_score:
+    displayName: 综合权重
+views:
+  - type: table
+    name: 研发总览表
+    order:
+      - file.name
+      - module
+      - status
+      - priority
+      - formula.weighted_score
+    sort:
+      - property: formula.weighted_score
+        direction: DESC
+    summaries:
+      priority: Average
+      formula.weighted_score: Sum
+  - type: cards
+    name: 模块卡片墙
+    order:
+      - file.name
+      - module
+      - status
+      - formula.weighted_score
+    sort:
+      - property: priority
+        direction: DESC
+  - type: kanban
+    name: 状态看板
+    groupBy:
+      property: status
+      direction: ASC
+    order:
+      - file.name
+      - module
+      - priority
