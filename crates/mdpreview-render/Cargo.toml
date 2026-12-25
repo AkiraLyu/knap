@@ -1,0 +1,11 @@
+[package]
+name = "mdpreview-render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+vello_cpu.workspace = true
+kurbo.workspace = true
+peniko.workspace = true
+color.workspace = true
+png.workspace = true

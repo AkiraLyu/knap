@@ -1,0 +1,418 @@
+use std::collections::HashMap;
+
+use kurbo::{Point, Rect};
+use mdpreview_render::{DisplayList, DisplayListBuilder, PositionedGlyph};
+use peniko::FontData;
+use peniko::color::{AlphaColor, Srgb};
+use style::properties::ComputedValues;
+
+use crate::node::{DomTree, InlineBlockCache, NodeId};
+use crate::stylo_glue::{bg_color_of, computed_color_to_peniko};
+
+#[derive(Debug, Clone)]
+pub enum HitRegion {
+    CalloutToggle { callout_id: usize, rect: Rect },
+    Link { dest: String, rect: Rect },
+}
+
+#[derive(Debug, Clone)]
+pub struct SelectableLine {
+    pub y0: f32,
+    pub y1: f32,
+    /// `(x_start, x_end, char)` in document logical coordinates.
+    pub chars: Vec<(f32, f32, char)>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RenderStats {
+    pub dom_ms: f64,
+    pub style_ms: f64,
+    pub layout_kp_ms: f64,
+    pub display_list_ms: f64,
+    pub total_ms: f64,
+    pub paragraph_count: usize,
+    pub total_lines: usize,
+    pub hyphen_count: usize,
+    pub display_items: usize,
+    pub use_knuth_plass: bool,
+}
+
+pub struct DocumentScene {
+    pub display_list: DisplayList,
+    pub hit_regions: Vec<HitRegion>,
+    pub anchors: HashMap<String, f32>,
+    pub selectable_lines: Vec<SelectableLine>,
+    pub stats: RenderStats,
+}
+
+impl DocumentScene {
+    /// Extract plain text selected between two document logical points.
+    pub fn extract_selection(&self, p0: (f32, f32), p1: (f32, f32)) -> String {
+        let (start, end) = if p0.1 < p1.1 || ((p0.1 - p1.1).abs() < 4.0 && p0.0 <= p1.0) {
+            (p0, p1)
+        } else {
+            (p1, p0)
+        };
+
+        let mut out = String::new();
+        for line in &self.selectable_lines {
+            if line.y1 < start.1 || line.y0 > end.1 {
+                continue;
+            }
+            let same_start = start.1 >= line.y0 && start.1 <= line.y1;
+            let same_end = end.1 >= line.y0 && end.1 <= line.y1;
+            let mut wrote = false;
+            for &(x0, x1, ch) in &line.chars {
+                let cx = (x0 + x1) * 0.5;
+                if same_start && cx < start.0 {
+                    continue;
+                }
+                if same_end && cx > end.0 {
+                    continue;
+                }
+                out.push(ch);
+                wrote = true;
+            }
+            if wrote && !same_end {
+                out.push('\n');
+            }
+        }
+        out.trim_end_matches('\n').to_string()
+    }
+}
+
+pub fn paint_document(tree: &DomTree, viewport_width: f32) -> DocumentScene {
+    let page_bg = tree.nodes[tree.body_id.0]
+        .primary_style()
+        .map(|s| bg_color_of(&s))
+        .filter(|c| c.components[3] > 0.01)
+        .unwrap_or_else(|| AlphaColor::new([0.08, 0.09, 0.10, 1.0]));
+
+    let mut builder = DisplayListBuilder::new(page_bg);
+    let mut hit_regions = Vec::new();
+    let mut anchors = HashMap::new();
+    let mut selectable_lines = Vec::new();
+
+    paint_node(
+        tree,
+        tree.html_id,
+        0.0,
+        0.0,
+        &mut builder,
+        &mut hit_regions,
+        &mut anchors,
+        &mut selectable_lines,
+    );
+
+    let html_layout = tree.nodes[tree.html_id.0].taffy_layout;
+    let total_h = html_layout.size.height.max(100.0);
+    builder.set_dimensions(viewport_width.max(html_layout.size.width), total_h);
+
+    DocumentScene {
+        display_list: builder.finish(),
+        hit_regions,
+        anchors,
+        selectable_lines,
+        stats: RenderStats::default(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_node(
+    tree: &DomTree,
+    id: NodeId,
+    parent_x: f32,
+    parent_y: f32,
+    builder: &mut DisplayListBuilder,
+    hit_regions: &mut Vec<HitRegion>,
+    anchors: &mut HashMap<String, f32>,
+    selectable_lines: &mut Vec<SelectableLine>,
+) {
+    let node = &tree.nodes[id.0];
+    let layout = node.taffy_layout;
+    let x = parent_x + layout.location.x;
+    let y = parent_y + layout.location.y;
+    let w = layout.size.width;
+    let h = layout.size.height;
+
+    let rect = Rect::new(x as f64, y as f64, (x + w) as f64, (y + h) as f64);
+
+    if let Some(el) = node.as_element() {
+        if let Some(ref anchor) = el.anchor_id {
+            anchors.insert(anchor.clone(), y);
+        }
+        if let Some(cid) = el.callout_toggle_id {
+            hit_regions.push(HitRegion::CalloutToggle {
+                callout_id: cid,
+                rect,
+            });
+        }
+    }
+
+    if let Some(style) = node.primary_style() {
+        let radius = border_radius_px(&style);
+
+        // 1. Background fill (skip root html/body redundant fill when identical to page bg)
+        if id != tree.html_id && id != tree.body_id {
+            let bg = bg_color_of(&style);
+            if bg.components[3] > 0.005 {
+                builder.fill_rect(rect, radius, bg);
+            }
+        }
+
+        // 2. Borders (support distinct per-side widths/colors for blockquotes, callouts, tables, H1 dividers)
+        paint_borders(&style, rect, radius, layout.border, builder);
+    }
+
+    // 3. Inline K-P shaped glyphs + decorations + inline highlights
+    if let Some(cache) = &node.inline_cache {
+        let content_x = x + layout.border.left + layout.padding.left;
+        let content_y = y + layout.border.top + layout.padding.top;
+        paint_inline_cache(
+            cache,
+            content_x,
+            content_y,
+            builder,
+            hit_regions,
+            selectable_lines,
+        );
+    }
+
+    // 4. Recurse into block/flex/grid layout children
+    for &cid in &node.layout_children {
+        paint_node(
+            tree,
+            cid,
+            x,
+            y,
+            builder,
+            hit_regions,
+            anchors,
+            selectable_lines,
+        );
+    }
+}
+
+fn border_radius_px(style: &ComputedValues) -> f64 {
+    let r = &style.get_border().border_top_left_radius.0.width;
+    r.0.to_length().map_or(0.0, |l| l.px() as f64)
+}
+
+fn paint_borders(
+    style: &ComputedValues,
+    rect: Rect,
+    radius: f64,
+    border: taffy::Rect<f32>,
+    builder: &mut DisplayListBuilder,
+) {
+    let b = style.get_border();
+    let uniform = (border.top - border.right).abs() < 0.01
+        && (border.top - border.bottom).abs() < 0.01
+        && (border.top - border.left).abs() < 0.01
+        && border.top > 0.0;
+
+    if uniform {
+        let col = computed_color_to_peniko(style, &b.border_top_color);
+        let inset = border.top as f64 * 0.5;
+        let stroke_r = rect.inset(-inset);
+        builder.stroke_rect(stroke_r, radius, border.top as f64, col);
+        return;
+    }
+
+    if border.top > 0.0 {
+        let col = computed_color_to_peniko(style, &b.border_top_color);
+        let y = rect.y0 + border.top as f64 * 0.5;
+        builder.line(Point::new(rect.x0, y), Point::new(rect.x1, y), border.top as f64, col);
+    }
+    if border.bottom > 0.0 {
+        let col = computed_color_to_peniko(style, &b.border_bottom_color);
+        let y = rect.y1 - border.bottom as f64 * 0.5;
+        builder.line(Point::new(rect.x0, y), Point::new(rect.x1, y), border.bottom as f64, col);
+    }
+    if border.left > 0.0 {
+        let col = computed_color_to_peniko(style, &b.border_left_color);
+        let x = rect.x0 + border.left as f64 * 0.5;
+        builder.line(Point::new(x, rect.y0), Point::new(x, rect.y1), border.left as f64, col);
+    }
+    if border.right > 0.0 {
+        let col = computed_color_to_peniko(style, &b.border_right_color);
+        let x = rect.x1 - border.right as f64 * 0.5;
+        builder.line(Point::new(x, rect.y0), Point::new(x, rect.y1), border.right as f64, col);
+    }
+}
+
+fn paint_inline_cache(
+    cache: &InlineBlockCache,
+    origin_x: f32,
+    origin_y: f32,
+    builder: &mut DisplayListBuilder,
+    hit_regions: &mut Vec<HitRegion>,
+    selectable_lines: &mut Vec<SelectableLine>,
+) {
+    let Some(res) = &cache.solved_result else {
+        return;
+    };
+
+    let lh = cache.line_height;
+    let leading_half = ((lh - cache.max_ascent * 1.25) * 0.5).max(0.0);
+
+    for (line_idx, line) in res.lines.iter().enumerate() {
+        let line_top = origin_y + (line_idx as f32) * lh;
+        let baseline_y = line_top + leading_half + cache.max_ascent;
+        let line_bottom = line_top + lh;
+
+        // Batch adjacent glyphs sharing the same (font, size, coords, color) into contiguous GlyphRuns
+        struct ActiveRun {
+            font: FontData,
+            font_size: f32,
+            normalized_coords: Vec<i16>,
+            color: AlphaColor<Srgb>,
+            glyphs: Vec<PositionedGlyph>,
+        }
+        let mut active_run: Option<ActiveRun> = None;
+
+        let flush_run = |run_opt: &mut Option<ActiveRun>, builder: &mut DisplayListBuilder| {
+            if let Some(r) = run_opt.take() {
+                builder.glyph_run(
+                    line_top,
+                    line_bottom,
+                    r.font,
+                    r.font_size,
+                    r.normalized_coords,
+                    r.color,
+                    r.glyphs,
+                );
+            }
+        };
+
+        let mut sel_chars = Vec::with_capacity(line.placements.len());
+
+        for p in &line.placements {
+            let Some(meta) = cache.atom_meta.get(p.atom_idx) else {
+                continue;
+            };
+            let gx = origin_x + p.x;
+            sel_chars.push((gx, gx + p.width, meta.ch));
+
+            // Inline highlight / code pill background
+            if let Some(bg) = meta.background {
+                let bg_rect = Rect::new(
+                    gx as f64 - 1.0,
+                    (baseline_y - meta.ascent - 1.5) as f64,
+                    (gx + p.width) as f64 + 1.0,
+                    (baseline_y + meta.descent + 1.5) as f64,
+                );
+                builder.fill_rect(bg_rect, 3.0, bg);
+            }
+
+            // Link hit region
+            if let Some(ref dest) = meta.link_dest {
+                let link_rect = Rect::new(
+                    gx as f64,
+                    line_top as f64,
+                    (gx + p.width) as f64,
+                    line_bottom as f64,
+                );
+                // Coalesce adjacent rects belonging to the same link on the same line
+                if let Some(HitRegion::Link {
+                    dest: prev_dest,
+                    rect: prev_rect,
+                }) = hit_regions.last_mut()
+                {
+                    if prev_dest == dest && (prev_rect.y0 - link_rect.y0).abs() < 1.0 {
+                        prev_rect.x1 = prev_rect.x1.max(link_rect.x1);
+                    } else {
+                        hit_regions.push(HitRegion::Link {
+                            dest: dest.clone(),
+                            rect: link_rect,
+                        });
+                    }
+                } else {
+                    hit_regions.push(HitRegion::Link {
+                        dest: dest.clone(),
+                        rect: link_rect,
+                    });
+                }
+            }
+
+            // Decorations (underline / strikethrough)
+            if meta.underline {
+                let uy = (baseline_y + 2.5) as f64;
+                builder.line(
+                    Point::new(gx as f64, uy),
+                    Point::new((gx + p.width) as f64, uy),
+                    1.0,
+                    meta.color,
+                );
+            }
+            if meta.strikethrough {
+                let sy = (baseline_y - meta.ascent * 0.35) as f64;
+                builder.line(
+                    Point::new(gx as f64, sy),
+                    Point::new((gx + p.width) as f64, sy),
+                    1.2,
+                    meta.color,
+                );
+            }
+
+            // Append glyphs to active batch or flush & start new batch
+            if !meta.glyphs.is_empty() {
+                let same_run = active_run.as_ref().is_some_and(|r| {
+                    r.font.data.id() == meta.font.data.id()
+                        && r.font.index == meta.font.index
+                        && (r.font_size - meta.font_size).abs() < 0.01
+                        && r.color == meta.color
+                        && r.normalized_coords == meta.normalized_coords
+                });
+                if !same_run {
+                    flush_run(&mut active_run, builder);
+                    active_run = Some(ActiveRun {
+                        font: meta.font.clone(),
+                        font_size: meta.font_size,
+                        normalized_coords: meta.normalized_coords.clone(),
+                        color: meta.color,
+                        glyphs: Vec::new(),
+                    });
+                }
+                if let Some(run) = active_run.as_mut() {
+                    for g in &meta.glyphs {
+                        run.glyphs.push(PositionedGlyph {
+                            id: g.id,
+                            x: gx + g.x_offset,
+                            y: baseline_y - g.y_offset,
+                        });
+                    }
+                }
+            }
+
+            // Synthesize trailing Liang hyphen `-` glyph at line-end break
+            if p.trailing_hyphen {
+                if let Some(ref hm) = cache.hyphen_meta {
+                    flush_run(&mut active_run, builder);
+                    builder.glyph_run(
+                        line_top,
+                        line_bottom,
+                        hm.font.clone(),
+                        hm.font_size,
+                        hm.normalized_coords.clone(),
+                        meta.color,
+                        vec![PositionedGlyph {
+                            id: hm.glyph_id,
+                            x: gx + p.width,
+                            y: baseline_y,
+                        }],
+                    );
+                }
+            }
+        }
+
+        flush_run(&mut active_run, builder);
+        if !sel_chars.is_empty() {
+            selectable_lines.push(SelectableLine {
+                y0: line_top,
+                y1: line_bottom,
+                chars: sel_chars,
+            });
+        }
+    }
+}

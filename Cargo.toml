@@ -1,0 +1,64 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mdpreview-ofm",
+    "crates/mdpreview-kp",
+    "crates/mdpreview-dom",
+    "crates/mdpreview-render",
+    "crates/mdpreview-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+mdpreview-ofm = { path = "crates/mdpreview-ofm" }
+mdpreview-kp = { path = "crates/mdpreview-kp" }
+mdpreview-dom = { path = "crates/mdpreview-dom" }
+mdpreview-render = { path = "crates/mdpreview-render" }
+
+# Markdown & YAML
+pulldown-cmark = "0.13.6"
+yaml-rust2 = "0.13.2"
+memchr = "2.8.4"
+
+# Typography & K-P line breaking
+hypher = "0.1.8"
+parley = { version = "0.14.0", default-features = false, features = ["std", "system", "complex-scripts"] }
+fontique = { version = "0.14.0", default-features = false, features = ["std", "system"] }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
+
+# Stylo CSS + Taffy layout
+style = { package = "stylo", version = "0.26.0" }
+style_atoms = { package = "stylo_atoms", version = "0.26.0" }
+style_dom = { package = "stylo_dom", version = "0.26.0" }
+style_traits = { package = "stylo_traits", version = "0.26.0" }
+stylo_taffy = { version = "=0.3.0-beta.8", default-features = false, features = ["default"] }
+taffy = { version = "0.17.0", default-features = false, features = ["std", "flexbox", "flexbox_balance", "grid", "grid_lanes", "block_layout", "content_size", "calc", "detailed_layout_info"] }
+selectors = "0.44.0"
+cssparser = "0.38.0"
+markup5ever = "0.40.0"
+app_units = "0.7.8"
+euclid = "0.22"
+url = "2.5"
+
+# Rendering & windowing
+vello_cpu = { version = "0.5.0", default-features = false, features = ["std", "png", "text", "u8_pipeline"] }
+kurbo = "0.13.2"
+peniko = "0.6.1"
+color = "0.3"
+png = "0.18"
+winit = "0.30.13"
+softbuffer = "0.4.8"
+
+# CLI & System
+clap = { version = "4.6.10", features = ["derive"] }
+notify = "9.0.1"
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

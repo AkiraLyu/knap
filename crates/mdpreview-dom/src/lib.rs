@@ -1,0 +1,154 @@
+pub mod default_css;
+pub mod layout;
+pub mod node;
+pub mod ofm_to_dom;
+pub mod paint;
+pub mod stylo_glue;
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use mdpreview_ofm::{OfmDocument, ParseOptions, parse_ofm};
+use parley::FontContext;
+
+pub use node::{DomTree, ViewportConfig};
+pub use paint::{DocumentScene, HitRegion, RenderStats, SelectableLine};
+
+#[derive(Debug, Clone)]
+pub struct RenderOptions {
+    pub viewport: ViewportConfig,
+    pub user_css: Vec<String>,
+    pub use_knuth_plass: bool,
+    pub strict_line_breaks: bool,
+    pub collapsed_callouts: HashSet<usize>,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            viewport: ViewportConfig::default(),
+            user_css: Vec::new(),
+            use_knuth_plass: true,
+            strict_line_breaks: false,
+            collapsed_callouts: HashSet::new(),
+        }
+    }
+}
+
+/// Top-level native document engine holding persistent font database across renders/resizes.
+pub struct PreviewEngine {
+    font_ctx: Arc<Mutex<FontContext>>,
+}
+
+impl Default for PreviewEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PreviewEngine {
+    pub fn new() -> Self {
+        Self {
+            font_ctx: Arc::new(Mutex::new(FontContext::new())),
+        }
+    }
+
+    pub fn parse_document(&self, markdown: &str, strict_line_breaks: bool) -> OfmDocument {
+        parse_ofm(markdown, &ParseOptions { strict_line_breaks })
+    }
+
+    /// Execute the complete pre-layout pipeline:
+    /// OFM AST -> Obsidian Semantic DOM -> Stylo CSS Cascade -> Parley Shaping ->
+    /// Taffy Box Layout + Knuth-Plass Optimal Line Breaking -> Y-indexed Vector DisplayList.
+    pub fn render_document(&self, doc: &OfmDocument, opts: &RenderOptions) -> DocumentScene {
+        let t0 = Instant::now();
+
+        let mut tree = ofm_to_dom::build_dom_from_ofm(
+            doc,
+            opts.viewport.dark_mode,
+            &opts.collapsed_callouts,
+        );
+        let t_dom = t0.elapsed();
+
+        stylo_glue::resolve_document_styles(
+            &mut tree,
+            opts.viewport,
+            Arc::clone(&self.font_ctx),
+            &opts.user_css,
+        );
+        let t_style = t0.elapsed() - t_dom;
+
+        let kp_stats = layout::compute_document_layout(
+            &mut tree,
+            opts.viewport,
+            Arc::clone(&self.font_ctx),
+            opts.use_knuth_plass,
+        );
+        let t_layout = t0.elapsed() - t_dom - t_style;
+
+        let mut scene = paint::paint_document(&tree, opts.viewport.width);
+        let t_paint = t0.elapsed() - t_dom - t_style - t_layout;
+
+        scene.stats = RenderStats {
+            dom_ms: t_dom.as_secs_f64() * 1000.0,
+            style_ms: t_style.as_secs_f64() * 1000.0,
+            layout_kp_ms: t_layout.as_secs_f64() * 1000.0,
+            display_list_ms: t_paint.as_secs_f64() * 1000.0,
+            total_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            paragraph_count: kp_stats.paragraph_count,
+            total_lines: kp_stats.total_lines,
+            hyphen_count: kp_stats.hyphen_count,
+            display_items: scene.display_list.len(),
+            use_knuth_plass: opts.use_knuth_plass,
+        };
+        scene
+    }
+
+    pub fn render_markdown(&self, markdown: &str, opts: &RenderOptions) -> (OfmDocument, DocumentScene) {
+        let doc = self.parse_document(markdown, opts.strict_line_breaks);
+        let scene = self.render_document(&doc, opts);
+        (doc, scene)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn end_to_end_stylo_taffy_kp_display_list() {
+        let md = r#"---
+title: E2E Test
+cssclasses: [custom-note]
+---
+
+# 标题测试
+
+这是一段用于端到端验证《Stylo 样式级联》、Taffy 盒布局、Parley 字体塑形以及 Knuth-Plass 最优断行引擎的测试段落。Typography requires global line-breaking optimization across entire paragraphs.
+
+> [!warning]- 可折叠警告
+> 展开后应该增加文档整体高度。
+"#;
+        let engine = PreviewEngine::new();
+        let mut opts = RenderOptions::default();
+        opts.user_css.push(
+            ".custom-note { --kp-tolerance: 1.5; } body.theme-dark { --background-primary: #101218; }"
+                .to_string(),
+        );
+        let (doc, scene_collapsed) = engine.render_markdown(md, &opts);
+        assert!(scene_collapsed.display_list.len() > 5);
+        assert!(scene_collapsed.stats.paragraph_count >= 2);
+        assert!(scene_collapsed.anchors.contains_key("标题测试"));
+
+        // Expand callout #0 and verify total height grows
+        opts.collapsed_callouts.insert(0);
+        let scene_expanded = engine.render_document(&doc, &opts);
+        assert!(
+            scene_expanded.display_list.total_height > scene_collapsed.display_list.total_height,
+            "Expanding collapsed callout should increase document height: {} vs {}",
+            scene_expanded.display_list.total_height,
+            scene_collapsed.display_list.total_height
+        );
+    }
+}
