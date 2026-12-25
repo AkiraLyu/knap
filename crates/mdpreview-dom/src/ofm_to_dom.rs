@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
-use mdpreview_ofm::{
-    CalloutFold, OfmBlock, OfmDocument, OfmInline, PropertyValue, TableAlign,
-};
+use mdpreview_ofm::{CalloutFold, OfmBlock, OfmDocument, OfmInline, PropertyValue, TableAlign};
 
+use crate::highlight::highlight_code;
+use crate::html_ingest::{InlineHtmlToken, ingest_html_block, parse_inline_html_tag};
 use crate::node::{DomTree, NodeId};
 
 pub fn build_dom_from_ofm(
@@ -44,13 +44,13 @@ pub fn build_dom_from_ofm(
         tree.append_child(article, panel);
     }
 
-    let mut callout_counter = 0usize;
+    let mut fold_counter = 0usize;
     for block in &doc.blocks {
         append_block(
             &mut tree,
             article,
             block,
-            &mut callout_counter,
+            &mut fold_counter,
             collapsed_callouts,
         );
     }
@@ -72,7 +72,7 @@ pub fn build_dom_from_ofm(
                         &mut tree,
                         item,
                         other,
-                        &mut callout_counter,
+                        &mut fold_counter,
                         collapsed_callouts,
                     ),
                 }
@@ -89,7 +89,7 @@ fn append_block(
     tree: &mut DomTree,
     parent: NodeId,
     block: &OfmBlock,
-    callout_counter: &mut usize,
+    fold_counter: &mut usize,
     collapsed_callouts: &HashSet<usize>,
 ) {
     match block {
@@ -135,7 +135,7 @@ fn append_block(
         OfmBlock::BlockQuote { children, .. } => {
             let bq = tree.alloc_element("blockquote");
             for child in children {
-                append_block(tree, bq, child, callout_counter, collapsed_callouts);
+                append_block(tree, bq, child, fold_counter, collapsed_callouts);
             }
             tree.append_child(parent, bq);
         }
@@ -146,8 +146,8 @@ fn append_block(
             children,
             ..
         } => {
-            let cid = *callout_counter;
-            *callout_counter += 1;
+            let cid = *fold_counter;
+            *fold_counter += 1;
 
             let is_collapsed = match fold {
                 CalloutFold::Collapsed => !collapsed_callouts.contains(&cid),
@@ -170,19 +170,17 @@ fn append_block(
 
             let title_div = tree.alloc_element("div");
             tree.add_class(title_div, "callout-title");
-            if *fold != CalloutFold::None {
-                if let Some(el) = tree.node_mut(title_div).as_element_mut() {
+            let foldable = *fold != CalloutFold::None;
+            if foldable {
+                tree.set_attr(title_div, "data-foldable", "true");
+            }
+            if let Some(el) = tree.node_mut(title_div).as_element_mut() {
+                el.callout_icon = Some(callout_type.clone());
+                if foldable {
                     el.callout_toggle_id = Some(cid);
+                    el.fold_chevron_collapsed = Some(is_collapsed);
                 }
             }
-            let icon = callout_glyph(callout_type);
-            let fold_indicator = match fold {
-                CalloutFold::None => "",
-                _ if is_collapsed => "▸ ",
-                _ => "▾ ",
-            };
-            let prefix = tree.alloc_text(format!("{fold_indicator}{icon} "));
-            tree.append_child(title_div, prefix);
             append_inlines(tree, title_div, title);
             tree.append_child(div, title_div);
 
@@ -193,7 +191,7 @@ fn append_block(
                     tree.set_attr(content_div, "data-collapsed", "true");
                 }
                 for child in children {
-                    append_block(tree, content_div, child, callout_counter, collapsed_callouts);
+                    append_block(tree, content_div, child, fold_counter, collapsed_callouts);
                 }
                 tree.append_child(div, content_div);
             }
@@ -237,7 +235,7 @@ fn append_block(
                             continue;
                         }
                     }
-                    append_block(tree, li, b, callout_counter, collapsed_callouts);
+                    append_block(tree, li, b, fold_counter, collapsed_callouts);
                 }
                 tree.append_child(list, li);
             }
@@ -250,8 +248,20 @@ fn append_block(
             if let Some(l) = lang {
                 tree.add_class(code_el, &format!("language-{l}"));
             }
-            let txt = tree.alloc_text(code.trim_end_matches('\n').to_string());
-            tree.append_child(code_el, txt);
+            let trimmed = code.trim_end_matches('\n');
+            let tokens = highlight_code(lang.as_deref(), trimmed);
+            for tok in tokens {
+                if let Some(cls) = tok.css_class {
+                    let span = tree.alloc_element("span");
+                    tree.add_class(span, cls);
+                    let t = tree.alloc_text(tok.text);
+                    tree.append_child(span, t);
+                    tree.append_child(code_el, span);
+                } else {
+                    let t = tree.alloc_text(tok.text);
+                    tree.append_child(code_el, t);
+                }
+            }
             tree.append_child(pre, code_el);
             tree.append_child(parent, pre);
         }
@@ -302,18 +312,7 @@ fn append_block(
             tree.append_child(parent, hr);
         }
         OfmBlock::HtmlBlock { html, .. } => {
-            // Simple Phase-1 HTML block ingestion (Phase 2 wires full html5ever tree sink)
-            let trimmed = html.trim();
-            if !trimmed.starts_with("<!--") && !trimmed.is_empty() {
-                let div = tree.alloc_element("div");
-                tree.add_class(div, "raw-html");
-                let stripped = strip_basic_html_tags(trimmed);
-                if !stripped.is_empty() {
-                    let t = tree.alloc_text(stripped);
-                    tree.append_child(div, t);
-                    tree.append_child(parent, div);
-                }
-            }
+            ingest_html_block(tree, parent, html, fold_counter, collapsed_callouts);
         }
     }
 }
@@ -327,53 +326,57 @@ fn apply_table_align(tree: &mut DomTree, cell: NodeId, align: Option<TableAlign>
     }
 }
 
-fn append_inlines(tree: &mut DomTree, parent: NodeId, inlines: &[OfmInline]) {
+fn append_inlines(tree: &mut DomTree, root_parent: NodeId, inlines: &[OfmInline]) {
+    // Stack of currently open paired inline HTML elements (e.g., `<kbd>`, `<span>`, `<sub>`, `<sup>`)
+    let mut html_stack: Vec<(String, NodeId)> = Vec::new();
+
     for item in inlines {
+        let cur_parent = html_stack.last().map_or(root_parent, |(_, id)| *id);
         match item {
             OfmInline::Text(s) => {
                 let t = tree.alloc_text(s.clone());
-                tree.append_child(parent, t);
+                tree.append_child(cur_parent, t);
             }
             OfmInline::SoftBreak => {
                 let t = tree.alloc_text(" ");
-                tree.append_child(parent, t);
+                tree.append_child(cur_parent, t);
             }
             OfmInline::HardBreak => {
                 let br = tree.alloc_element("br");
-                tree.append_child(parent, br);
+                tree.append_child(cur_parent, br);
             }
             OfmInline::Emphasis(c) => {
                 let el = tree.alloc_element("em");
                 append_inlines(tree, el, c);
-                tree.append_child(parent, el);
+                tree.append_child(cur_parent, el);
             }
             OfmInline::Strong(c) => {
                 let el = tree.alloc_element("strong");
                 append_inlines(tree, el, c);
-                tree.append_child(parent, el);
+                tree.append_child(cur_parent, el);
             }
             OfmInline::Strikethrough(c) => {
                 let el = tree.alloc_element("del");
                 append_inlines(tree, el, c);
-                tree.append_child(parent, el);
+                tree.append_child(cur_parent, el);
             }
             OfmInline::Highlight(c) => {
                 let el = tree.alloc_element("mark");
                 append_inlines(tree, el, c);
-                tree.append_child(parent, el);
+                tree.append_child(cur_parent, el);
             }
             OfmInline::Code(code) => {
                 let el = tree.alloc_element("code");
                 let t = tree.alloc_text(code.clone());
                 tree.append_child(el, t);
-                tree.append_child(parent, el);
+                tree.append_child(cur_parent, el);
             }
             OfmInline::InlineMath(latex) => {
                 let el = tree.alloc_element("span");
                 tree.add_class(el, "math-inline");
                 let t = tree.alloc_text(latex.clone());
                 tree.append_child(el, t);
-                tree.append_child(parent, el);
+                tree.append_child(cur_parent, el);
             }
             OfmInline::Link {
                 dest, children, ..
@@ -384,7 +387,7 @@ fn append_inlines(tree: &mut DomTree, parent: NodeId, inlines: &[OfmInline]) {
                     el.link_dest = Some(dest.clone());
                 }
                 append_inlines(tree, a, children);
-                tree.append_child(parent, a);
+                tree.append_child(cur_parent, a);
             }
             OfmInline::Image { alt, dest, .. } => {
                 let span = tree.alloc_element("span");
@@ -392,7 +395,7 @@ fn append_inlines(tree: &mut DomTree, parent: NodeId, inlines: &[OfmInline]) {
                 let label = if alt.is_empty() { dest } else { alt };
                 let t = tree.alloc_text(format!("[Image: {label}]"));
                 tree.append_child(span, t);
-                tree.append_child(parent, span);
+                tree.append_child(cur_parent, span);
             }
             OfmInline::Wikilink {
                 target,
@@ -423,58 +426,57 @@ fn append_inlines(tree: &mut DomTree, parent: NodeId, inlines: &[OfmInline]) {
                     });
                 let t = tree.alloc_text(display);
                 tree.append_child(a, t);
-                tree.append_child(parent, a);
+                tree.append_child(cur_parent, a);
             }
             OfmInline::Tag(tag) => {
                 let span = tree.alloc_element("span");
                 tree.add_class(span, "tag");
                 let t = tree.alloc_text(format!("#{tag}"));
                 tree.append_child(span, t);
-                tree.append_child(parent, span);
+                tree.append_child(cur_parent, span);
             }
             OfmInline::FootnoteRef { number, .. } => {
                 let sup = tree.alloc_element("sup");
                 tree.add_class(sup, "footnote-ref");
                 let t = tree.alloc_text(format!("[{number}]"));
                 tree.append_child(sup, t);
-                tree.append_child(parent, sup);
+                tree.append_child(cur_parent, sup);
             }
-            OfmInline::InlineHtml(raw) => {
-                let lower = raw.trim().to_ascii_lowercase();
-                if lower.starts_with("<br") {
-                    let br = tree.alloc_element("br");
-                    tree.append_child(parent, br);
+            OfmInline::InlineHtml(raw) => match parse_inline_html_tag(raw) {
+                InlineHtmlToken::Open {
+                    tag,
+                    attrs,
+                    self_closing,
+                } => {
+                    if tag == "br" {
+                        let br = tree.alloc_element("br");
+                        tree.append_child(cur_parent, br);
+                    } else if !self_closing {
+                        let el = tree.alloc_element(&tag);
+                        for (k, v) in &attrs {
+                            if k == "href" {
+                                if let Some(ed) = tree.node_mut(el).as_element_mut() {
+                                    ed.link_dest = Some(v.clone());
+                                }
+                            }
+                            tree.set_attr(el, k, v.as_str());
+                        }
+                        if tag == "font" {
+                            if let Some((_, color)) = attrs.iter().find(|(k, _)| k == "color") {
+                                tree.set_attr(el, "style", format!("color: {color}"));
+                            }
+                        }
+                        tree.append_child(cur_parent, el);
+                        html_stack.push((tag, el));
+                    }
                 }
-            }
+                InlineHtmlToken::Close { tag } => {
+                    if let Some(pos) = html_stack.iter().rposition(|(t, _)| t == &tag) {
+                        html_stack.truncate(pos);
+                    }
+                }
+                InlineHtmlToken::Ignore => {}
+            },
         }
     }
-}
-
-fn callout_glyph(kind: &str) -> &'static str {
-    match kind {
-        "tip" => "◆",
-        "warning" => "▲",
-        "danger" | "failure" | "bug" => "✖",
-        "success" => "✓",
-        "question" => "?",
-        "example" => "☰",
-        "quote" => "❝",
-        "abstract" => "≡",
-        "todo" => "☐",
-        _ => "ℹ",
-    }
-}
-
-fn strip_basic_html_tags(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut in_tag = false;
-    for ch in input.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    out.trim().to_string()
 }

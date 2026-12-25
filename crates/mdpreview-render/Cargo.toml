@@ -9,3 +9,4 @@ kurbo.workspace = true
 peniko.workspace = true
 color.workspace = true
 png.workspace = true
+usvg.workspace = true

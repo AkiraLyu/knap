@@ -50,8 +50,12 @@ pub struct ElementData {
     pub classes: Vec<style::Atom>,
     pub attrs: Vec<DomAttr>,
     pub style_attr: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
-    /// Optional Callout index for interactive collapse toggle.
+    /// Optional Callout or `<details>` index for interactive collapse toggle.
     pub callout_toggle_id: Option<usize>,
+    /// Optional Lucide callout icon key rendered in the title left gutter.
+    pub callout_icon: Option<String>,
+    /// Optional fold chevron state (`Some(true)` = collapsed `▸`, `Some(false)` = expanded `▾`).
+    pub fold_chevron_collapsed: Option<bool>,
     /// Optional heading slug or block-id anchor.
     pub anchor_id: Option<String>,
     /// Optional link destination URL or internal wikilink target.
@@ -67,6 +71,8 @@ impl ElementData {
             attrs: Vec::new(),
             style_attr: None,
             callout_toggle_id: None,
+            callout_icon: None,
+            fold_chevron_collapsed: None,
             anchor_id: None,
             link_dest: None,
         }
@@ -138,6 +144,7 @@ pub struct AtomRenderMeta {
     pub background: Option<AlphaColor<Srgb>>,
     pub underline: bool,
     pub strikethrough: bool,
+    pub baseline_shift: f32,
     pub ascent: f32,
     pub descent: f32,
     pub glyphs: Vec<ShapedGlyph>,

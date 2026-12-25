@@ -17,3 +17,6 @@ winit.workspace = true
 softbuffer.workspace = true
 notify.workspace = true
 color.workspace = true
+arboard.workspace = true
+kurbo.workspace = true
+peniko.workspace = true

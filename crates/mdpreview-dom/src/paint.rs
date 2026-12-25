@@ -1,18 +1,28 @@
 use std::collections::HashMap;
 
 use kurbo::{Point, Rect};
+use mdpreview_ofm::TocEntry;
 use mdpreview_render::{DisplayList, DisplayListBuilder, PositionedGlyph};
 use peniko::FontData;
 use peniko::color::{AlphaColor, Srgb};
 use style::properties::ComputedValues;
 
+use crate::icons::{callout_icon, chevron_icon};
 use crate::node::{DomTree, InlineBlockCache, NodeId};
-use crate::stylo_glue::{bg_color_of, computed_color_to_peniko};
+use crate::stylo_glue::{bg_color_of, computed_color_to_peniko, text_color_of};
 
 #[derive(Debug, Clone)]
 pub enum HitRegion {
     CalloutToggle { callout_id: usize, rect: Rect },
     Link { dest: String, rect: Rect },
+}
+
+#[derive(Debug, Clone)]
+pub struct TocItem {
+    pub level: u8,
+    pub title: String,
+    pub slug: String,
+    pub y: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -41,19 +51,58 @@ pub struct DocumentScene {
     pub display_list: DisplayList,
     pub hit_regions: Vec<HitRegion>,
     pub anchors: HashMap<String, f32>,
+    pub toc_items: Vec<TocItem>,
     pub selectable_lines: Vec<SelectableLine>,
     pub stats: RenderStats,
 }
 
 impl DocumentScene {
-    /// Extract plain text selected between two document logical points.
-    pub fn extract_selection(&self, p0: (f32, f32), p1: (f32, f32)) -> String {
-        let (start, end) = if p0.1 < p1.1 || ((p0.1 - p1.1).abs() < 4.0 && p0.0 <= p1.0) {
+    fn normalize_pair(p0: (f32, f32), p1: (f32, f32)) -> ((f32, f32), (f32, f32)) {
+        if p0.1 < p1.1 || ((p0.1 - p1.1).abs() < 4.0 && p0.0 <= p1.0) {
             (p0, p1)
         } else {
             (p1, p0)
-        };
+        }
+    }
 
+    /// Compute per-line highlight rectangles in document logical coordinates for translucent selection overlay.
+    pub fn selection_rects(&self, p0: (f32, f32), p1: (f32, f32)) -> Vec<Rect> {
+        let (start, end) = Self::normalize_pair(p0, p1);
+        let mut rects = Vec::new();
+        for line in &self.selectable_lines {
+            if line.y1 < start.1 || line.y0 > end.1 {
+                continue;
+            }
+            let same_start = start.1 >= line.y0 && start.1 <= line.y1;
+            let same_end = end.1 >= line.y0 && end.1 <= line.y1;
+            let mut min_x = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            for &(x0, x1, _) in &line.chars {
+                let cx = (x0 + x1) * 0.5;
+                if same_start && cx < start.0 {
+                    continue;
+                }
+                if same_end && cx > end.0 {
+                    continue;
+                }
+                min_x = min_x.min(x0);
+                max_x = max_x.max(x1);
+            }
+            if max_x > min_x {
+                rects.push(Rect::new(
+                    min_x as f64,
+                    line.y0 as f64,
+                    max_x as f64,
+                    line.y1 as f64,
+                ));
+            }
+        }
+        rects
+    }
+
+    /// Extract plain logical text selected between two document logical points.
+    pub fn extract_selection(&self, p0: (f32, f32), p1: (f32, f32)) -> String {
+        let (start, end) = Self::normalize_pair(p0, p1);
         let mut out = String::new();
         for line in &self.selectable_lines {
             if line.y1 < start.1 || line.y0 > end.1 {
@@ -79,9 +128,45 @@ impl DocumentScene {
         }
         out.trim_end_matches('\n').to_string()
     }
+
+    /// Return word selection endpoints for double-click at document logical coordinate `pt`.
+    pub fn word_bounds_at(&self, pt: (f32, f32)) -> Option<((f32, f32), (f32, f32))> {
+        let line = self
+            .selectable_lines
+            .iter()
+            .find(|l| pt.1 >= l.y0 && pt.1 <= l.y1)?;
+        let hit_idx = line
+            .chars
+            .iter()
+            .position(|&(x0, x1, _)| pt.0 >= x0 && pt.0 <= x1)?;
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let target_is_word = is_word(line.chars[hit_idx].2);
+        let mut lo = hit_idx;
+        while lo > 0 && is_word(line.chars[lo - 1].2) == target_is_word {
+            lo -= 1;
+        }
+        let mut hi = hit_idx;
+        while hi + 1 < line.chars.len() && is_word(line.chars[hi + 1].2) == target_is_word {
+            hi += 1;
+        }
+        let mid_y = (line.y0 + line.y1) * 0.5;
+        Some(((line.chars[lo].0, mid_y), (line.chars[hi].1, mid_y)))
+    }
+
+    /// Return whole-line selection endpoints for triple-click at document logical coordinate `pt`.
+    pub fn line_bounds_at(&self, pt: (f32, f32)) -> Option<((f32, f32), (f32, f32))> {
+        let line = self
+            .selectable_lines
+            .iter()
+            .find(|l| pt.1 >= l.y0 && pt.1 <= l.y1)?;
+        let first = line.chars.first()?;
+        let last = line.chars.last()?;
+        let mid_y = (line.y0 + line.y1) * 0.5;
+        Some(((first.0, mid_y), (last.1, mid_y)))
+    }
 }
 
-pub fn paint_document(tree: &DomTree, viewport_width: f32) -> DocumentScene {
+pub fn paint_document(tree: &DomTree, viewport_width: f32, raw_toc: &[TocEntry]) -> DocumentScene {
     let page_bg = tree.nodes[tree.body_id.0]
         .primary_style()
         .map(|s| bg_color_of(&s))
@@ -108,10 +193,21 @@ pub fn paint_document(tree: &DomTree, viewport_width: f32) -> DocumentScene {
     let total_h = html_layout.size.height.max(100.0);
     builder.set_dimensions(viewport_width.max(html_layout.size.width), total_h);
 
+    let toc_items = raw_toc
+        .iter()
+        .map(|entry| TocItem {
+            level: entry.level,
+            title: entry.title.clone(),
+            slug: entry.slug.clone(),
+            y: anchors.get(&entry.slug).copied().unwrap_or(0.0),
+        })
+        .collect();
+
     DocumentScene {
         display_list: builder.finish(),
         hit_regions,
         anchors,
+        toc_items,
         selectable_lines,
         stats: RenderStats::default(),
     }
@@ -149,22 +245,46 @@ fn paint_node(
         }
     }
 
-    if let Some(style) = node.primary_style() {
-        let radius = border_radius_px(&style);
+    let style_opt = node.primary_style();
+    if let Some(ref style) = style_opt {
+        let radius = border_radius_px(style);
 
-        // 1. Background fill (skip root html/body redundant fill when identical to page bg)
         if id != tree.html_id && id != tree.body_id {
-            let bg = bg_color_of(&style);
+            let bg = bg_color_of(style);
             if bg.components[3] > 0.005 {
                 builder.fill_rect(rect, radius, bg);
             }
         }
 
-        // 2. Borders (support distinct per-side widths/colors for blockquotes, callouts, tables, H1 dividers)
-        paint_borders(&style, rect, radius, layout.border, builder);
+        paint_borders(style, rect, radius, layout.border, builder);
+
+        // Paint Lucide vector SVG icons & fold chevrons in the left padding gutter of Callout titles and `<summary>`
+        if let Some(el) = node.as_element() {
+            let icon_color = text_color_of(style);
+            let icon_sz = 15.0;
+            let base_y = (y + layout.border.top + layout.padding.top) as f64
+                + ((h - layout.border.top - layout.border.bottom - layout.padding.top - layout.padding.bottom)
+                    .min(24.0) as f64
+                    - icon_sz)
+                    * 0.5;
+            let mut cursor_x = (x + layout.border.left) as f64;
+
+            if let Some(collapsed) = el.fold_chevron_collapsed {
+                if let Some(svg_tree) = chevron_icon(collapsed) {
+                    let r = Rect::new(cursor_x, base_y, cursor_x + icon_sz, base_y + icon_sz);
+                    builder.svg(svg_tree, r, Some(icon_color));
+                    cursor_x += icon_sz + 3.0;
+                }
+            }
+            if let Some(ref icon_kind) = el.callout_icon {
+                if let Some(svg_tree) = callout_icon(icon_kind) {
+                    let r = Rect::new(cursor_x, base_y, cursor_x + icon_sz, base_y + icon_sz);
+                    builder.svg(svg_tree, r, Some(icon_color));
+                }
+            }
+        }
     }
 
-    // 3. Inline K-P shaped glyphs + decorations + inline highlights
     if let Some(cache) = &node.inline_cache {
         let content_x = x + layout.border.left + layout.padding.left;
         let content_y = y + layout.border.top + layout.padding.top;
@@ -178,7 +298,6 @@ fn paint_node(
         );
     }
 
-    // 4. Recurse into block/flex/grid layout children
     for &cid in &node.layout_children {
         paint_node(
             tree,
@@ -261,7 +380,6 @@ fn paint_inline_cache(
         let baseline_y = line_top + leading_half + cache.max_ascent;
         let line_bottom = line_top + lh;
 
-        // Batch adjacent glyphs sharing the same (font, size, coords, color) into contiguous GlyphRuns
         struct ActiveRun {
             font: FontData,
             font_size: f32,
@@ -294,7 +412,6 @@ fn paint_inline_cache(
             let gx = origin_x + p.x;
             sel_chars.push((gx, gx + p.width, meta.ch));
 
-            // Inline highlight / code pill background
             if let Some(bg) = meta.background {
                 let bg_rect = Rect::new(
                     gx as f64 - 1.0,
@@ -305,7 +422,6 @@ fn paint_inline_cache(
                 builder.fill_rect(bg_rect, 3.0, bg);
             }
 
-            // Link hit region
             if let Some(ref dest) = meta.link_dest {
                 let link_rect = Rect::new(
                     gx as f64,
@@ -313,7 +429,6 @@ fn paint_inline_cache(
                     (gx + p.width) as f64,
                     line_bottom as f64,
                 );
-                // Coalesce adjacent rects belonging to the same link on the same line
                 if let Some(HitRegion::Link {
                     dest: prev_dest,
                     rect: prev_rect,
@@ -335,7 +450,6 @@ fn paint_inline_cache(
                 }
             }
 
-            // Decorations (underline / strikethrough)
             if meta.underline {
                 let uy = (baseline_y + 2.5) as f64;
                 builder.line(
@@ -355,7 +469,6 @@ fn paint_inline_cache(
                 );
             }
 
-            // Append glyphs to active batch or flush & start new batch
             if !meta.glyphs.is_empty() {
                 let same_run = active_run.as_ref().is_some_and(|r| {
                     r.font.data.id() == meta.font.data.id()
@@ -379,13 +492,12 @@ fn paint_inline_cache(
                         run.glyphs.push(PositionedGlyph {
                             id: g.id,
                             x: gx + g.x_offset,
-                            y: baseline_y - g.y_offset,
+                            y: baseline_y + meta.baseline_shift - g.y_offset,
                         });
                     }
                 }
             }
 
-            // Synthesize trailing Liang hyphen `-` glyph at line-end break
             if p.trailing_hyphen {
                 if let Some(ref hm) = cache.hyphen_meta {
                     flush_run(&mut active_run, builder);

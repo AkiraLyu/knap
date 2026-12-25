@@ -33,6 +33,7 @@ struct TextBrush {
     background: Option<AlphaColor<Srgb>>,
     underline: bool,
     strikethrough: bool,
+    baseline_shift: f32,
     no_hyphenate: bool,
     span_id: usize,
 }
@@ -44,6 +45,7 @@ impl Default for TextBrush {
             background: None,
             underline: false,
             strikethrough: false,
+            baseline_shift: 0.0,
             no_hyphenate: false,
             span_id: 0,
         }
@@ -55,6 +57,7 @@ struct InlineSpanSpec {
     style: style::servo_arc::Arc<ComputedValues>,
     link_dest: Option<String>,
     is_block_bg_exempt: bool,
+    baseline_shift: f32,
     no_hyphenate: bool,
 }
 
@@ -188,6 +191,7 @@ fn shape_all_inline_roots(tree: &mut DomTree, font_ctx: &Arc<Mutex<FontContext>>
             None,
             preserve_newlines,
             true,
+            0.0,
             preserve_newlines,
             &mut text,
             &mut spans,
@@ -217,6 +221,7 @@ fn collect_inline_text_and_spans(
     inherited_link: Option<&str>,
     preserve_ws: bool,
     is_root: bool,
+    baseline_shift: f32,
     no_hyphenate: bool,
     out_text: &mut String,
     out_spans: &mut Vec<InlineSpanSpec>,
@@ -249,6 +254,7 @@ fn collect_inline_text_and_spans(
                     style: inherited_style.clone(),
                     link_dest: inherited_link.map(str::to_string),
                     is_block_bg_exempt: is_root,
+                    baseline_shift,
                     no_hyphenate,
                 });
             }
@@ -262,6 +268,7 @@ fn collect_inline_text_and_spans(
                     style: inherited_style.clone(),
                     link_dest: inherited_link.map(str::to_string),
                     is_block_bg_exempt: true,
+                    baseline_shift: 0.0,
                     no_hyphenate: true,
                 });
                 return;
@@ -270,9 +277,17 @@ fn collect_inline_text_and_spans(
                 .primary_style()
                 .unwrap_or_else(|| inherited_style.clone());
             let cur_link = el.link_dest.as_deref().or(inherited_link);
+            let child_shift = if el.name.local == local_name!("sup") {
+                -4.5
+            } else if el.name.local == local_name!("sub") {
+                3.5
+            } else {
+                baseline_shift
+            };
             let child_no_hyph = no_hyphenate
                 || el.name.local == local_name!("code")
                 || el.name.local == local_name!("pre")
+                || el.name.local == local_name!("kbd")
                 || el
                     .classes
                     .iter()
@@ -285,6 +300,7 @@ fn collect_inline_text_and_spans(
                     cur_link,
                     preserve_ws,
                     is_root && cid == node_id,
+                    child_shift,
                     child_no_hyph,
                     out_text,
                     out_spans,
@@ -312,6 +328,7 @@ fn shape_inline_block(
         background: None,
         underline: has_underline(root_style),
         strikethrough: has_strikethrough(root_style),
+        baseline_shift: 0.0,
         no_hyphenate: preserve_newlines,
         span_id: 0,
     });
@@ -329,6 +346,7 @@ fn shape_inline_block(
             background: bg,
             underline: has_underline(s),
             strikethrough: has_strikethrough(s),
+            baseline_shift: span.baseline_shift,
             no_hyphenate: span.no_hyphenate,
             span_id: span_idx,
         };
@@ -422,6 +440,7 @@ fn shape_inline_block(
                     background: brush.background,
                     underline: brush.underline,
                     strikethrough: brush.strikethrough,
+                    baseline_shift: brush.baseline_shift,
                     ascent: metrics.ascent,
                     descent: metrics.descent,
                     glyphs,

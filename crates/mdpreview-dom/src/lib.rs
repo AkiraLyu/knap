@@ -1,19 +1,27 @@
 pub mod default_css;
+pub mod highlight;
+pub mod html_ingest;
+pub mod icons;
 pub mod layout;
 pub mod node;
 pub mod ofm_to_dom;
 pub mod paint;
+pub mod snippets;
 pub mod stylo_glue;
+pub mod toc_panel;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use mdpreview_ofm::{OfmDocument, ParseOptions, parse_ofm};
+use mdpreview_render::DisplayList;
 use parley::FontContext;
 
 pub use node::{DomTree, ViewportConfig};
-pub use paint::{DocumentScene, HitRegion, RenderStats, SelectableLine};
+pub use paint::{DocumentScene, HitRegion, RenderStats, SelectableLine, TocItem};
+pub use snippets::{discover_vault_snippets, find_vault_root};
+pub use toc_panel::TocHitTarget;
 
 #[derive(Debug, Clone)]
 pub struct RenderOptions {
@@ -59,8 +67,8 @@ impl PreviewEngine {
     }
 
     /// Execute the complete pre-layout pipeline:
-    /// OFM AST -> Obsidian Semantic DOM -> Stylo CSS Cascade -> Parley Shaping ->
-    /// Taffy Box Layout + Knuth-Plass Optimal Line Breaking -> Y-indexed Vector DisplayList.
+    /// OFM AST -> Obsidian Semantic DOM (with html5ever + syntax highlighting + SVG icons) ->
+    /// Stylo CSS Cascade -> Parley Shaping -> Taffy Box Layout + Knuth-Plass -> DisplayList.
     pub fn render_document(&self, doc: &OfmDocument, opts: &RenderOptions) -> DocumentScene {
         let t0 = Instant::now();
 
@@ -87,7 +95,7 @@ impl PreviewEngine {
         );
         let t_layout = t0.elapsed() - t_dom - t_style;
 
-        let mut scene = paint::paint_document(&tree, opts.viewport.width);
+        let mut scene = paint::paint_document(&tree, opts.viewport.width, &doc.toc);
         let t_paint = t0.elapsed() - t_dom - t_style - t_layout;
 
         scene.stats = RenderStats {
@@ -103,6 +111,24 @@ impl PreviewEngine {
             use_knuth_plass: opts.use_knuth_plass,
         };
         scene
+    }
+
+    pub fn render_toc_sidebar(
+        &self,
+        items: &[TocItem],
+        active_scroll_y: f32,
+        width: f32,
+        height: f32,
+        dark_mode: bool,
+    ) -> (DisplayList, Vec<TocHitTarget>) {
+        toc_panel::build_toc_sidebar(
+            &self.font_ctx,
+            items,
+            active_scroll_y,
+            width,
+            height,
+            dark_mode,
+        )
     }
 
     pub fn render_markdown(&self, markdown: &str, opts: &RenderOptions) -> (OfmDocument, DocumentScene) {
@@ -125,10 +151,22 @@ cssclasses: [custom-note]
 
 # 标题测试
 
-这是一段用于端到端验证《Stylo 样式级联》、Taffy 盒布局、Parley 字体塑形以及 Knuth-Plass 最优断行引擎的测试段落。Typography requires global line-breaking optimization across entire paragraphs.
+这是一段用于端到端验证《Stylo 样式级联》、Taffy 盒布局、Parley 字体塑形以及 Knuth-Plass 最优断行引擎的测试段落。按 <kbd>Ctrl</kbd>+<kbd>C</kbd> 复制，水分子 H<sub>2</sub>O 与 <span style="color: #e05a6d;">自定义内联颜色</span>。
 
 > [!warning]- 可折叠警告
 > 展开后应该增加文档整体高度。
+
+<details>
+<summary>HTML 折叠块</summary>
+<p>这是通过 html5ever 解析的原生折叠内容。</p>
+</details>
+
+```rust
+pub fn answer() -> usize {
+    // syntax highlighted via two-face
+    42
+}
+```
 "#;
         let engine = PreviewEngine::new();
         let mut opts = RenderOptions::default();
@@ -137,18 +175,56 @@ cssclasses: [custom-note]
                 .to_string(),
         );
         let (doc, scene_collapsed) = engine.render_markdown(md, &opts);
-        assert!(scene_collapsed.display_list.len() > 5);
-        assert!(scene_collapsed.stats.paragraph_count >= 2);
+        assert!(scene_collapsed.display_list.len() > 10);
+        assert!(scene_collapsed.stats.paragraph_count >= 3);
         assert!(scene_collapsed.anchors.contains_key("标题测试"));
+        assert_eq!(scene_collapsed.toc_items.len(), 1);
 
-        // Expand callout #0 and verify total height grows
+        // Expand Callout #0 and verify height grows
         opts.collapsed_callouts.insert(0);
-        let scene_expanded = engine.render_document(&doc, &opts);
+        let scene_callout_open = engine.render_document(&doc, &opts);
         assert!(
-            scene_expanded.display_list.total_height > scene_collapsed.display_list.total_height,
-            "Expanding collapsed callout should increase document height: {} vs {}",
-            scene_expanded.display_list.total_height,
-            scene_collapsed.display_list.total_height
+            scene_callout_open.display_list.total_height > scene_collapsed.display_list.total_height
         );
+
+        // Also expand HTML <details> #1 and verify height grows further
+        opts.collapsed_callouts.insert(1);
+        let scene_both_open = engine.render_document(&doc, &opts);
+        assert!(
+            scene_both_open.display_list.total_height > scene_callout_open.display_list.total_height
+        );
+
+        // Verify selection text extraction works on first selectable line
+        let first_line = &scene_both_open.selectable_lines[0];
+        let mid_y = (first_line.y0 + first_line.y1) * 0.5;
+        let extracted = scene_both_open.extract_selection((0.0, mid_y), (900.0, mid_y));
+        assert!(!extracted.is_empty());
+    }
+
+    #[test]
+    fn community_obsidian_css_snippets_apply_cleanly() {
+        let md = r#"---
+cssclasses: [wide-table, custom-callout-doc]
+---
+
+> [!custom-accent] 自定义 Callout 片段
+> 测试社区 CSS 片段通过 `[data-callout]` 与自定义属性生效。
+
+- [/] 自定义任务状态
+- [x] 已完成任务
+"#;
+        let snippets = vec![
+            // Snippet 1: Custom Callout color & border
+            r#".callout[data-callout="custom-accent"] { --callout-color: #ff5588; border-left-width: 8px; }"#.to_string(),
+            // Snippet 2: Custom checkbox styling
+            r#"li.task-list-item[data-task="/"] { color: #f5a623; font-weight: 700; }"#.to_string(),
+            // Snippet 3: Wide layout via frontmatter cssclasses
+            r#".markdown-preview-view.wide-table { max-width: 1100px; --kp-tolerance: 1.4; }"#.to_string(),
+        ];
+        let engine = PreviewEngine::new();
+        let mut opts = RenderOptions::default();
+        opts.user_css = snippets;
+        let (_doc, scene) = engine.render_markdown(md, &opts);
+        assert!(scene.display_list.len() > 5);
     }
 }

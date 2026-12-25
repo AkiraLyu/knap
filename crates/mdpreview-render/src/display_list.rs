@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use kurbo::{Point, Rect};
 use peniko::FontData;
 use peniko::color::{AlphaColor, Srgb};
@@ -27,6 +29,12 @@ pub enum DisplayCommand {
         p1: Point,
         width: f64,
         color: AlphaColor<Srgb>,
+    },
+    Svg {
+        tree: Arc<usvg::Tree>,
+        rect: Rect,
+        /// Optional monochrome tint override (used for CSS `--callout-color` icons).
+        tint: Option<AlphaColor<Srgb>>,
     },
     GlyphRun {
         font: FontData,
@@ -81,9 +89,7 @@ impl DisplayList {
         if self.entries.is_empty() || y_end < y_start {
             return Vec::new();
         }
-        // Upper bound: first entry with y_min > y_end cannot intersect
         let hi = self.entries.partition_point(|e| e.y_min <= y_end);
-        // Lower bound: first index whose prefix_max_y >= y_start
         let lo = self.prefix_max_y[..hi].partition_point(|&m| m < y_start);
 
         let mut visible: Vec<&DisplayEntry> = self.entries[lo..hi]
@@ -178,6 +184,17 @@ impl DisplayListBuilder {
                 width,
                 color,
             },
+        );
+    }
+
+    pub fn svg(&mut self, tree: Arc<usvg::Tree>, rect: Rect, tint: Option<AlphaColor<Srgb>>) {
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        self.push(
+            rect.y0 as f32,
+            rect.y1 as f32,
+            DisplayCommand::Svg { tree, rect, tint },
         );
     }
 

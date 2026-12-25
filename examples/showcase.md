@@ -16,35 +16,43 @@ author: Akira
 
 Typography is the art and technique of arranging type to make written language legible, readable, and aesthetically balanced when displayed. By evaluating every legal breakpoint across the entire paragraph simultaneously—including Liang hyphenation for extraordinarily long internationalized technical terminology—the Knuth-Plass dynamic programming solver minimizes global spacing distortion and avoids isolated trailing orphan lines.
 
-这段示例还包含 ==重点高亮文本==、**粗体强调**、*斜体文字*、~~删除线标记~~、`inline_code()`、数学表达式 $E = mc^2$、内部链接 [[渲染管线设计#显示列表|架构文档]]、嵌入引用 ![[benchmark.png|320x180]]、嵌套标签 #project/mdpreview/v1 以及一段行内脚注^[这是 Obsidian 专有的行内脚注语法，无需在文末手动编号。]。
+这段示例还包含 ==重点高亮文本==、**粗体强调**、*斜体文字*、~~删除线标记~~、`inline_code()`、快捷键 <kbd>Ctrl</kbd>+<kbd>C</kbd>、化学式 H<sub>2</sub>O 与 2<sup>10</sup>、<span style="color: #f7768e; font-weight: 700;">内联 HTML 样式</span>、数学表达式 $E = mc^2$、内部链接 [[渲染管线设计#显示列表|架构文档]]、嵌入引用 ![[benchmark.png|320x180]]、嵌套标签 #project/mdpreview/v2 以及一段行内脚注^[这是 Obsidian 专有的行内脚注语法，无需在文末手动编号。]。
 
 > [!tip] Knuth-Plass 排版提示
-> 在原生窗口中按 `p` 键可实时切换 Knuth-Plass 最优断行与传统贪心断行，按 `t` 键可即时切换暗色与亮色主题，点击下方折叠提示框标题可直接展开或收起内容。
+> 在原生窗口中按 `p` 键可实时切换 Knuth-Plass 最优断行与传统贪心断行，按 `t` 键可即时切换暗色与亮色主题，按 `o` 键展开或收起目录大纲侧栏，拖选文字后按 `Ctrl+C` 可直接复制至剪贴板。
 
 > [!warning]- 折叠 Callout 测试（默认收起）
 > 展开后可见的嵌套说明内容：窗口在首帧呈现前即完成全量预排版并生成 Y 轴有序矢量显示列表。
 
+<details open>
+<summary>原生 html5ever 折叠块（点击可切换收起）</summary>
+<p>此处内容直接由 <code>html5ever</code> 解析为真实 DOM 节点，并经由 <strong>Stylo</strong> 样式引擎完成级联计算与排版。</p>
+</details>
+
 ## 任务列表与表格布局
 
-- [ ] 实现 Phase 2 完整 `html5ever` 原始 HTML 树注入
-- [/] 验证 `Stylo` CSS 变量与社区 Obsidian 片段兼容性
+- [ ] 阶段三：接入 `RaTeX` 原生公式与 `Merman` Mermaid 矢量渲染
+- [/] 阶段二：验证 `two-face` 语法高亮、SVG 图标与社区 CSS 片段
 - [-] 放弃高开销多进程 WebView 路线
-- [x] 打通 `Parley` 塑形与中西文 K-P 最优断行闭环
+- [x] 阶段一：打通 `Parley` 塑形与中西文 K-P 最优断行闭环
 
 | 核心模块 | 底层依赖 | 核心职责 | 目标指标 |
 | :--- | :---: | :--- | ---: |
 | `mdpreview-ofm` | `pulldown-cmark` | OFM 偏移解析与语义 AST | < 2 ms |
 | `mdpreview-kp` | `hypher` | 中西文 K-P 最优断行与标点挤压 | < 3 ms |
 | `mdpreview-dom` | `stylo` + `taffy` + `parley` | CSS 级联、盒布局与文本塑形 | < 15 ms |
-| `mdpreview-render` | `vello_cpu` | Y 轴显示列表与瓦片分块栅格化 | 120 Hz |
+| `mdpreview-render` | `vello_cpu` + `usvg` | Y 轴显示列表、矢量 SVG 与瓦片缓存 | 120 Hz |
 
-## 代码块与公式块
+## 代码语法高亮与公式块
 
 ```rust
-pub fn solve_knuth_plass(atoms: &[InputAtom], line_width: f32, config: &KpConfig) -> KpResult {
-    // 3-stage TeX fallback: pretolerance -> tolerance -> emergencystretch
-    let items = build_kp_items(atoms, config, false);
-    run_dp(atoms, &items, line_width, config, config.pretolerance, 0.0, 1)
+use mdpreview_kp::{InputAtom, KpConfig, KpResult};
+
+/// 3-stage TeX fallback: pretolerance -> tolerance -> emergencystretch
+pub fn solve_knuth_plass(atoms: &[InputAtom], width: f32, cfg: &KpConfig) -> KpResult {
+    let items = build_kp_items(atoms, cfg, false);
+    let label = "knuth-plass";
+    run_dp(atoms, &items, width.max(1.0), cfg, cfg.pretolerance, 0.0, 1)
 }
 ```
 

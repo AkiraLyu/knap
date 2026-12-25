@@ -1,0 +1,12 @@
+/* Community-style Obsidian snippet: custom task states & warm callout polish */
+li.task-list-item[data-task="/"] {
+    color: #e0af68;
+}
+
+li.task-list-item[data-task="-"] {
+    text-decoration: line-through;
+}
+
+.callout[data-callout="tip"] {
+    border-left-width: 5px;
+}

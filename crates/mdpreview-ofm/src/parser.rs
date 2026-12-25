@@ -286,6 +286,10 @@ enum BlockFrame {
         code: String,
         span: Range<usize>,
     },
+    HtmlBlock {
+        html: String,
+        span: Range<usize>,
+    },
     Table {
         alignments: Vec<TableAlign>,
         header: Vec<Vec<OfmInline>>,
@@ -484,6 +488,12 @@ impl<'a> AstBuilder<'a> {
                     self.block_stack.push(BlockFrame::CodeBlock {
                         lang,
                         code: String::new(),
+                        span: abs,
+                    });
+                }
+                Tag::HtmlBlock => {
+                    self.block_stack.push(BlockFrame::HtmlBlock {
+                        html: String::new(),
                         span: abs,
                     });
                 }
@@ -711,6 +721,11 @@ impl<'a> AstBuilder<'a> {
                         });
                     }
                 }
+                TagEnd::HtmlBlock => {
+                    if let Some(BlockFrame::HtmlBlock { html, span }) = self.block_stack.pop() {
+                        self.push_block(OfmBlock::HtmlBlock { html, span });
+                    }
+                }
                 TagEnd::TableHead => {
                     if let Some(BlockFrame::Table {
                         header,
@@ -871,10 +886,16 @@ impl<'a> AstBuilder<'a> {
                 });
             }
             Event::Html(html) => {
-                self.push_block(OfmBlock::HtmlBlock {
-                    html: html.to_string(),
-                    span: abs,
-                });
+                if let Some(BlockFrame::HtmlBlock { html: buf, .. }) =
+                    self.block_stack.last_mut()
+                {
+                    buf.push_str(&html);
+                } else {
+                    self.push_block(OfmBlock::HtmlBlock {
+                        html: html.to_string(),
+                        span: abs,
+                    });
+                }
             }
             Event::InlineHtml(html) => {
                 self.push_inline(OfmInline::InlineHtml(html.to_string()));
