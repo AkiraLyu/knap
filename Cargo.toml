@@ -1,14 +1,14 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/mdpreview-ofm",
-    "crates/mdpreview-kp",
-    "crates/mdpreview-vault",
-    "crates/mdpreview-math",
-    "crates/mdpreview-diagram",
-    "crates/mdpreview-dom",
-    "crates/mdpreview-render",
-    "crates/mdpreview-app",
+    "crates/knap-ofm",
+    "crates/knap-kp",
+    "crates/knap-vault",
+    "crates/knap-math",
+    "crates/knap-diagram",
+    "crates/knap-dom",
+    "crates/knap-render",
+    "crates/knap-app",
 ]
 
 [workspace.package]
@@ -16,13 +16,13 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
-mdpreview-ofm = { path = "crates/mdpreview-ofm" }
-mdpreview-kp = { path = "crates/mdpreview-kp" }
-mdpreview-vault = { path = "crates/mdpreview-vault" }
-mdpreview-math = { path = "crates/mdpreview-math" }
-mdpreview-diagram = { path = "crates/mdpreview-diagram" }
-mdpreview-dom = { path = "crates/mdpreview-dom" }
-mdpreview-render = { path = "crates/mdpreview-render" }
+knap-ofm = { path = "crates/knap-ofm" }
+knap-kp = { path = "crates/knap-kp" }
+knap-vault = { path = "crates/knap-vault" }
+knap-math = { path = "crates/knap-math" }
+knap-diagram = { path = "crates/knap-diagram" }
+knap-dom = { path = "crates/knap-dom" }
+knap-render = { path = "crates/knap-render" }
 
 # Markdown & YAML
 pulldown-cmark = "0.13.6"

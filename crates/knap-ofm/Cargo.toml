@@ -1,0 +1,9 @@
+[package]
+name = "knap-ofm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pulldown-cmark.workspace = true
+yaml-rust2.workspace = true
+memchr.workspace = true

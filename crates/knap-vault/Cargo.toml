@@ -1,0 +1,10 @@
+[package]
+name = "knap-vault"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+knap-ofm.workspace = true
+yaml-rust2.workspace = true
+ignore.workspace = true
+rayon.workspace = true

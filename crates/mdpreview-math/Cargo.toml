@@ -1,8 +1,0 @@
-[package]
-name = "mdpreview-math"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-latex-rust.workspace = true
-usvg.workspace = true

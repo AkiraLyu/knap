@@ -1,6 +1,6 @@
 ---
 title: Obsidian Bases 与检索引擎
-module: mdpreview-vault
+module: knap-vault
 status: review
 priority: 4
 tags: [rust/vault, obsidian/bases, query]

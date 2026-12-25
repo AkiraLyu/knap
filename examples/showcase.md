@@ -1,12 +1,12 @@
 ---
-title: mdpreview 原生排版与 Obsidian 方言测试样张
+title: knap 原生排版与 Obsidian 方言测试样张
 cssclasses:
   - showcase-doc
 tags: [typography/knuth-plass, rust/native, obsidian]
 author: Akira
 ---
 
-# mdpreview 排版与 Obsidian 方言样张
+# knap 排版与 Obsidian 方言样张
 
 本样张用于检验纯 Rust 原生渲染管线在中西文混排、Knuth-Plass 最优断行、CSS 自定义样式以及 Obsidian Flavored Markdown（OFM）扩展语法上的综合表现。%%这段隐藏注释在预览视图中应当完全不可见。%%
 
@@ -16,7 +16,7 @@ author: Akira
 
 Typography is the art and technique of arranging type to make written language legible, readable, and aesthetically balanced when displayed. By evaluating every legal breakpoint across the entire paragraph simultaneously—including Liang hyphenation for extraordinarily long internationalized technical terminology—the Knuth-Plass dynamic programming solver minimizes global spacing distortion and avoids isolated trailing orphan lines.
 
-这段示例还包含 ==重点高亮文本==、**粗体强调**、*斜体文字*、~~删除线标记~~、`inline_code()`、快捷键 <kbd>Ctrl</kbd>+<kbd>C</kbd>、化学式 H<sub>2</sub>O 与 2<sup>10</sup>、<span style="color: #f7768e; font-weight: 700;">内联 HTML 样式</span>、数学表达式 $E = mc^2$、内部链接 [[渲染管线设计#显示列表|架构文档]]、嵌入引用 ![[benchmark.png|320x180]]、嵌套标签 #project/mdpreview/v2 以及一段行内脚注^[这是 Obsidian 专有的行内脚注语法，无需在文末手动编号。]。
+这段示例还包含 ==重点高亮文本==、**粗体强调**、*斜体文字*、~~删除线标记~~、`inline_code()`、快捷键 <kbd>Ctrl</kbd>+<kbd>C</kbd>、化学式 H<sub>2</sub>O 与 2<sup>10</sup>、<span style="color: #f7768e; font-weight: 700;">内联 HTML 样式</span>、数学表达式 $E = mc^2$、内部链接 [[渲染管线设计#显示列表|架构文档]]、嵌入引用 ![[benchmark.png|320x180]]、嵌套标签 #project/knap/v2 以及一段行内脚注^[这是 Obsidian 专有的行内脚注语法，无需在文末手动编号。]。
 
 > [!tip] Knuth-Plass 排版提示
 > 在原生窗口中按 `p` 键可实时切换 Knuth-Plass 最优断行与传统贪心断行，按 `t` 键可即时切换暗色与亮色主题，按 `o` 键展开或收起目录大纲侧栏，拖选文字后按 `Ctrl+C` 可直接复制至剪贴板。
@@ -38,15 +38,15 @@ Typography is the art and technique of arranging type to make written language l
 
 | 核心模块 | 底层依赖 | 核心职责 | 目标指标 |
 | :--- | :---: | :--- | ---: |
-| `mdpreview-ofm` | `pulldown-cmark` | OFM 偏移解析与语义 AST | < 2 ms |
-| `mdpreview-kp` | `hypher` | 中西文 K-P 最优断行与标点挤压 | < 3 ms |
-| `mdpreview-dom` | `stylo` + `taffy` + `parley` | CSS 级联、盒布局与文本塑形 | < 15 ms |
-| `mdpreview-render` | `vello_cpu` + `usvg` | Y 轴显示列表、矢量 SVG 与瓦片缓存 | 120 Hz |
+| `knap-ofm` | `pulldown-cmark` | OFM 偏移解析与语义 AST | < 2 ms |
+| `knap-kp` | `hypher` | 中西文 K-P 最优断行与标点挤压 | < 3 ms |
+| `knap-dom` | `stylo` + `taffy` + `parley` | CSS 级联、盒布局与文本塑形 | < 15 ms |
+| `knap-render` | `vello_cpu` + `usvg` | Y 轴显示列表、矢量 SVG 与瓦片缓存 | 120 Hz |
 
 ## 代码语法高亮与公式块
 
 ```rust
-use mdpreview_kp::{InputAtom, KpConfig, KpResult};
+use knap_kp::{InputAtom, KpConfig, KpResult};
 
 /// 3-stage TeX fallback: pretolerance -> tolerance -> emergencystretch
 pub fn solve_knuth_plass(atoms: &[InputAtom], width: f32, cfg: &KpConfig) -> KpResult {

@@ -1,9 +1,9 @@
 ---
-title: mdpreview Phase 4 — Canvas、PDF、Bases 与磁盘字体缓存样张
+title: knap Phase 4 — Canvas、PDF、Bases 与磁盘字体缓存样张
 tags: [obsidian/bases, json-canvas, pdf, rust/typography]
 ---
 
-# mdpreview 阶段四高级方言与性能样张
+# knap 阶段四高级方言与性能样张
 
 本页展示零浏览器内核下的全量高级 Obsidian 方言：原生 JSON Canvas 1.0 矢量图、基于 `hayro` 的指定页码 PDF 嵌入、Obsidian Bases YAML 查询与多视图（表格、看板、卡片）以及 `query` 嵌入式全文检索，同时全程由统一 `fontique` 与磁盘字体缓存加速。
 

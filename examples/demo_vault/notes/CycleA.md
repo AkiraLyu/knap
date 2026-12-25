@@ -1,6 +1,6 @@
 ---
 title: CycleA 安全截断测试
-module: mdpreview-vault
+module: knap-vault
 status: done
 priority: 2
 tags: [vault/cycle]

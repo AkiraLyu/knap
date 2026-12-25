@@ -21,12 +21,12 @@ endobj
 << /Type /Font /Subtype /Type1 /BaseFont /Courier >>
 endobj
 8 0 obj
-<< /Length 1155 >>
+<< /Length 1150 >>
 stream
 0.96 0.97 0.99 rg 0 0 560 320 re f
 0.11 0.14 0.21 rg 0 248 560 72 re f
 0.48 0.64 0.97 rg 0 245 560 3 re f
-1 1 1 rg BT /F2 20 Tf 28 278 Td (mdpreview Typography Specification) Tj ET
+1 1 1 rg BT /F2 20 Tf 28 278 Td (knap Typography Specification) Tj ET
 0.68 0.76 0.92 rg BT /F1 11 Tf 28 258 Td (Page 1 of 2  |  Pure-Rust hayro PDF Rasterizer Verification) Tj ET
 0.15 0.17 0.22 rg BT /F2 13 Tf 28 214 Td (1. Core Pipeline Overview) Tj ET
 0.28 0.31 0.38 rg BT /F1 11 Tf 28 192 Td (Zero Electron, zero Chromium, zero WebView - 100% native Rust stack:) Tj ET
@@ -88,9 +88,9 @@ xref
 0000000483 00000 n 
 0000000558 00000 n 
 0000000626 00000 n 
-0000001833 00000 n 
+0000001828 00000 n 
 trailer
 << /Size 10 /Root 1 0 R >>
 startxref
-3769
+3764
 %%EOF

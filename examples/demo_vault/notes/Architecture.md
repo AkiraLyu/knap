@@ -1,7 +1,7 @@
 ---
 title: 渲染管线与数学模型
 aliases: [PipelineSpec]
-module: mdpreview-render
+module: knap-render
 status: done
 priority: 5
 tags: [rust/render, display-list]

@@ -1,6 +1,6 @@
 ---
 title: Knuth-Plass 中西文断行引擎
-module: mdpreview-kp
+module: knap-kp
 status: done
 priority: 5
 tags: [rust/typography, knuth-plass, clreq]

@@ -1,0 +1,14 @@
+[package]
+name = "knap-diagram"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mermaid-rs-renderer.workspace = true
+usvg.workspace = true
+fontique.workspace = true
+skrifa.workspace = true
+hayro.workspace = true
+vello_cpu.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,9 +1,9 @@
 ---
-title: mdpreview Phase 3 — 原生公式、Mermaid 与 Vault 转嵌样张
+title: knap Phase 3 — 原生公式、Mermaid 与 Vault 转嵌样张
 tags: [obsidian/vault, latex, mermaid, knuth-plass]
 ---
 
-# mdpreview 阶段三全原生富内容样张
+# knap 阶段三全原生富内容样张
 
 ![[pipeline_badge.svg|620]]
 

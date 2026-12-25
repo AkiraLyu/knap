@@ -1,0 +1,7 @@
+[package]
+name = "knap-kp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+hypher.workspace = true
