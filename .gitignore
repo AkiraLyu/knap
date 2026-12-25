@@ -1,5 +1,4 @@
 /target
-Cargo.lock
 *.png
 *.ppm
 .DS_Store

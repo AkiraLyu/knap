@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Keep debuginfo off in CI so `stylo` artifacts stay under ~1.5 GB on 14 GB runners
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
+
+jobs:
+  test:
+    name: Test & Smoke Render (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux native dependencies & CJK fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            lld \
+            pkg-config \
+            libfontconfig1-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libx11-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            fonts-dejavu-core \
+            fonts-noto-cjk
+          fc-cache -f
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-linux-test
+          cache-on-failure: true
+
+      - name: Run workspace unit & integration tests
+        run: cargo test --workspace --locked
+
+      - name: Headless render smoke test (OFM + Math + Mermaid + Canvas + PDF + Bases)
+        run: |
+          cargo run --bin knap --locked -- --version
+          cargo run --bin knap --locked -- \
+            examples/demo_vault/Index.md --toc --bench --render-png /tmp/ci_index.png
+          cargo run --bin knap --locked -- \
+            examples/demo_vault/Phase4Showcase.md --toc --bench --render-png /tmp/ci_p4.png
+          test -s /tmp/ci_index.png && test -s /tmp/ci_p4.png
+          ls -lh /tmp/ci_index.png /tmp/ci_p4.png

@@ -36,6 +36,7 @@ enum ThemeArg {
 #[derive(Parser, Debug)]
 #[command(
     name = "knap",
+    version,
     about = "Ultra-lightweight native Obsidian-flavored Markdown previewer with CJK+Latin Knuth-Plass line breaking"
 )]
 struct Cli {
