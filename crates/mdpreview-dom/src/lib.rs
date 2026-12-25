@@ -72,7 +72,7 @@ impl PreviewEngine {
     pub fn render_document(&self, doc: &OfmDocument, opts: &RenderOptions) -> DocumentScene {
         let t0 = Instant::now();
 
-        let mut tree = ofm_to_dom::build_dom_from_ofm(
+        let (mut tree, mut macros) = ofm_to_dom::build_dom_from_ofm(
             doc,
             opts.viewport.dark_mode,
             &opts.collapsed_callouts,
@@ -92,6 +92,7 @@ impl PreviewEngine {
             opts.viewport,
             Arc::clone(&self.font_ctx),
             opts.use_knuth_plass,
+            &mut macros,
         );
         let t_layout = t0.elapsed() - t_dom - t_style;
 
@@ -226,5 +227,70 @@ cssclasses: [wide-table, custom-callout-doc]
         opts.user_css = snippets;
         let (_doc, scene) = engine.render_markdown(md, &opts);
         assert!(scene.display_list.len() > 5);
+    }
+
+    #[test]
+    fn shares_latex_macros_between_inline_and_display_math_and_renders_svg() {
+        let md = r#"
+行内定义宏：$\newcommand{\norm}[1]{\left\|#1\right\|}\norm{v}_2 = 1$。
+
+$$
+\mathcal{L}(\theta) = \lambda \norm{\theta}_2^2
+$$
+"#;
+        let engine = PreviewEngine::new();
+        let (_doc, scene) = engine.render_markdown(md, &RenderOptions::default());
+        let all_cmds = scene
+            .display_list
+            .query_visible(0.0, scene.display_list.total_height);
+        let svg_count = all_cmds
+            .iter()
+            .filter(|e| matches!(e.cmd, mdpreview_render::DisplayCommand::Svg { .. }))
+            .count();
+        assert!(
+            svg_count >= 2,
+            "expected both inline and display math to emit vector SVG commands, got {svg_count}"
+        );
+        // Verify display math did NOT fall back to raw LaTeX text containing `\norm`
+        for line in &scene.selectable_lines {
+            let line_text: String = line.chars.iter().map(|c| c.2).collect();
+            assert!(
+                !line_text.contains("\\norm"),
+                "display math fell back to raw text: {line_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn renders_local_raster_png_embed_as_display_image() {
+        use std::io::Write;
+        let tmp_png = std::env::temp_dir().join("mdpreview_phase3_test_pixel.png");
+        // Standard minimal 1x1 red PNG
+        const TINY_PNG: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        {
+            let mut f = std::fs::File::create(&tmp_png).unwrap();
+            f.write_all(TINY_PNG).unwrap();
+        }
+        let md = format!("![test-img|120x60]({})", tmp_png.display());
+        let engine = PreviewEngine::new();
+        let (_doc, scene) = engine.render_markdown(&md, &RenderOptions::default());
+        let _ = std::fs::remove_file(&tmp_png);
+        let all_cmds = scene
+            .display_list
+            .query_visible(0.0, scene.display_list.total_height);
+        let has_image = all_cmds.iter().any(|e| {
+            matches!(
+                e.cmd,
+                mdpreview_render::DisplayCommand::Image { rect, .. }
+                if (rect.width() - 120.0).abs() < 1.0 && (rect.height() - 60.0).abs() < 1.0
+            )
+        });
+        assert!(has_image, "expected 120x60 DisplayCommand::Image in display list");
     }
 }

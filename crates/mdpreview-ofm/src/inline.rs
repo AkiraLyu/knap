@@ -279,6 +279,7 @@ pub fn parse_wikilink(inner: &str, embed: bool) -> OfmInline {
         embed,
         width,
         height,
+        resolved: true,
     }
 }
 

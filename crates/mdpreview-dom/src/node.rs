@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use markup5ever::{LocalName, QualName, ns};
@@ -14,6 +15,7 @@ use style::shared_lock::{Locked, SharedRwLock};
 use style::stylesheets::UrlExtraData;
 use style_dom::ElementState;
 use url::Url;
+use vello_cpu::Pixmap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId(pub usize);
@@ -43,6 +45,37 @@ pub struct DomAttr {
     pub value: String,
 }
 
+#[derive(Debug, Clone)]
+pub enum ReplacedKind {
+    Svg {
+        tree: Arc<usvg::Tree>,
+        tint_with_text_color: bool,
+        center: bool,
+    },
+    Image {
+        pixmap: Arc<Pixmap>,
+        center: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct ReplacedBox {
+    pub kind: ReplacedKind,
+    pub intrinsic_w: f32,
+    pub intrinsic_h: f32,
+    pub explicit_w: Option<f32>,
+    pub explicit_h: Option<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct InlineSvgAtom {
+    pub tree: Arc<usvg::Tree>,
+    pub width: f32,
+    pub height: f32,
+    pub baseline: f32,
+    pub tint_with_text_color: bool,
+}
+
 #[derive(Debug)]
 pub struct ElementData {
     pub name: QualName,
@@ -60,6 +93,10 @@ pub struct ElementData {
     pub anchor_id: Option<String>,
     /// Optional link destination URL or internal wikilink target.
     pub link_dest: Option<String>,
+    /// Optional block-level replaced vector/image content (Display Math, Mermaid, local Image).
+    pub replaced: Option<ReplacedBox>,
+    /// Optional inline LaTeX source on `<span class="math-inline">`.
+    pub inline_math_latex: Option<String>,
 }
 
 impl ElementData {
@@ -75,6 +112,8 @@ impl ElementData {
             fold_chevron_collapsed: None,
             anchor_id: None,
             link_dest: None,
+            replaced: None,
+            inline_math_latex: None,
         }
     }
 
@@ -148,6 +187,7 @@ pub struct AtomRenderMeta {
     pub ascent: f32,
     pub descent: f32,
     pub glyphs: Vec<ShapedGlyph>,
+    pub inline_svg: Option<InlineSvgAtom>,
     pub ch: char,
     pub text_range: Range<usize>,
     pub link_dest: Option<String>,

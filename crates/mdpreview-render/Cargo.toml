@@ -10,3 +10,4 @@ peniko.workspace = true
 color.workspace = true
 png.workspace = true
 usvg.workspace = true
+image.workspace = true

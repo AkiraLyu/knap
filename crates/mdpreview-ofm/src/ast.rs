@@ -128,6 +128,16 @@ pub enum OfmBlock {
         html: String,
         span: Range<usize>,
     },
+    /// Resolved Markdown note, heading, or block transclusion `![[Target]]`.
+    Embed {
+        target: String,
+        subpath: Option<String>,
+        title: String,
+        resolved_path: Option<String>,
+        error: Option<String>,
+        children: Vec<OfmBlock>,
+        span: Range<usize>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -159,6 +169,7 @@ pub enum OfmInline {
         embed: bool,
         width: Option<u32>,
         height: Option<u32>,
+        resolved: bool,
     },
     Tag(String),
     InlineHtml(String),

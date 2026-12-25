@@ -616,14 +616,47 @@ impl<'a> AstBuilder<'a> {
                     }) = self.block_stack.pop()
                     {
                         if let Some(latex) = display_math_only {
-                            if inlines.is_empty() {
+                            let (rem_inlines, mut block_id) = extract_trailing_block_id(inlines);
+                            let mut rem_non_break: Vec<OfmInline> = rem_inlines
+                                .into_iter()
+                                .filter(|i| {
+                                    !matches!(i, OfmInline::SoftBreak | OfmInline::HardBreak)
+                                        && !matches!(i, OfmInline::Text(t) if t.trim().is_empty())
+                                })
+                                .collect();
+                            if block_id.is_none() {
+                                if let Some(id) = is_standalone_block_id(&rem_non_break) {
+                                    block_id = Some(id);
+                                    rem_non_break.clear();
+                                }
+                            }
+                            if rem_non_break.is_empty() {
+                                if let Some(ref bid) = block_id {
+                                    self.anchors.insert(
+                                        format!("^{bid}"),
+                                        AnchorTarget::BlockId {
+                                            id: bid.clone(),
+                                            span: span.clone(),
+                                        },
+                                    );
+                                }
                                 self.push_block(OfmBlock::DisplayMath {
                                     latex,
-                                    block_id: None,
+                                    block_id,
                                     span,
                                 });
                                 return;
                             }
+                            // Mixed inline + display math fallback
+                            let mut combined = vec![OfmInline::InlineMath(latex)];
+                            combined.extend(rem_non_break);
+                            let expanded = expand_ofm_inlines(combined, &mut self.inline_ctx);
+                            self.push_block(OfmBlock::Paragraph {
+                                content: expanded,
+                                block_id,
+                                span,
+                            });
+                            return;
                         }
                         let expanded = expand_ofm_inlines(inlines, &mut self.inline_ctx);
                         // Check if paragraph is a standalone block-id line `^id` attaching to preceding block
@@ -1290,5 +1323,37 @@ tags: [research/typography, rust]
             }
             other => panic!("expected list, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_display_math_with_trailing_or_nextline_block_id() {
+        let md = r#"
+$$
+d = (l + b)^2 + p^2
+$$ ^same-line
+
+$$
+E = mc^2
+$$
+^next-line
+"#;
+        let doc = parse_ofm(md, &ParseOptions::default());
+        assert_eq!(doc.blocks.len(), 2);
+        match &doc.blocks[0] {
+            OfmBlock::DisplayMath { latex, block_id, .. } => {
+                assert!(latex.contains("d = (l + b)^2"));
+                assert_eq!(block_id.as_deref(), Some("same-line"));
+            }
+            other => panic!("expected DisplayMath, got {other:?}"),
+        }
+        match &doc.blocks[1] {
+            OfmBlock::DisplayMath { latex, block_id, .. } => {
+                assert!(latex.contains("E = mc^2"));
+                assert_eq!(block_id.as_deref(), Some("next-line"));
+            }
+            other => panic!("expected DisplayMath, got {other:?}"),
+        }
+        assert!(doc.anchors.contains_key("^same-line"));
+        assert!(doc.anchors.contains_key("^next-line"));
     }
 }

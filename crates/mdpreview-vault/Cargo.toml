@@ -1,0 +1,9 @@
+[package]
+name = "mdpreview-vault"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mdpreview-ofm.workspace = true
+ignore.workspace = true
+rayon.workspace = true

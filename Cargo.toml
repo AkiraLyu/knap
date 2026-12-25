@@ -3,6 +3,9 @@ resolver = "2"
 members = [
     "crates/mdpreview-ofm",
     "crates/mdpreview-kp",
+    "crates/mdpreview-vault",
+    "crates/mdpreview-math",
+    "crates/mdpreview-diagram",
     "crates/mdpreview-dom",
     "crates/mdpreview-render",
     "crates/mdpreview-app",
@@ -15,6 +18,9 @@ edition = "2024"
 [workspace.dependencies]
 mdpreview-ofm = { path = "crates/mdpreview-ofm" }
 mdpreview-kp = { path = "crates/mdpreview-kp" }
+mdpreview-vault = { path = "crates/mdpreview-vault" }
+mdpreview-math = { path = "crates/mdpreview-math" }
+mdpreview-diagram = { path = "crates/mdpreview-diagram" }
 mdpreview-dom = { path = "crates/mdpreview-dom" }
 mdpreview-render = { path = "crates/mdpreview-render" }
 
@@ -44,10 +50,15 @@ app_units = "0.7.8"
 euclid = "0.22"
 url = "2.5"
 
-# Syntax highlighting & SVG
+# Syntax highlighting, Math, Mermaid & SVG
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy", "dump-load"] }
-usvg = { version = "0.51.0", default-features = false }
+usvg = { version = "0.51.0", default-features = false, features = ["text", "system-fonts"] }
+latex-rust = { version = "3.1.0", default-features = false, features = ["std"] }
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+ignore = "0.4.35"
+rayon = "1.12.0"
 
 # Rendering & windowing
 vello_cpu = { version = "0.5.0", default-features = false, features = ["std", "png", "text", "u8_pipeline"] }

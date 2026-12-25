@@ -1,17 +1,25 @@
 use std::collections::HashSet;
+use std::path::Path;
 
+use mdpreview_diagram::{load_svg_file, render_mermaid_svg};
+use mdpreview_math::{MacroEnv, render_math_svg};
 use mdpreview_ofm::{CalloutFold, OfmBlock, OfmDocument, OfmInline, PropertyValue, TableAlign};
+use mdpreview_render::decode_image_to_pixmap;
 
 use crate::highlight::highlight_code;
 use crate::html_ingest::{InlineHtmlToken, ingest_html_block, parse_inline_html_tag};
-use crate::node::{DomTree, NodeId};
+use crate::node::{DomTree, NodeId, ReplacedBox, ReplacedKind};
 
 pub fn build_dom_from_ofm(
     doc: &OfmDocument,
     dark_mode: bool,
     collapsed_callouts: &HashSet<usize>,
-) -> DomTree {
+) -> (DomTree, MacroEnv) {
     let mut tree = DomTree::new();
+    let mut macros = MacroEnv::new();
+    // Pre-scan all math blocks & inline math across the document so `\newcommand` / `\def`
+    // defined in any paragraph are available to both inline and display equations (matching MathJax).
+    collect_document_math_macros(&doc.blocks, &mut macros);
     let body_id = tree.body_id;
     tree.add_class(body_id, if dark_mode { "theme-dark" } else { "theme-light" });
 
@@ -50,8 +58,10 @@ pub fn build_dom_from_ofm(
             &mut tree,
             article,
             block,
+            dark_mode,
             &mut fold_counter,
             collapsed_callouts,
+            &mut macros,
         );
     }
 
@@ -72,8 +82,10 @@ pub fn build_dom_from_ofm(
                         &mut tree,
                         item,
                         other,
+                        dark_mode,
                         &mut fold_counter,
                         collapsed_callouts,
+                        &mut macros,
                     ),
                 }
             }
@@ -82,15 +94,70 @@ pub fn build_dom_from_ofm(
         tree.append_child(article, fn_sec);
     }
 
-    tree
+    (tree, macros)
 }
 
+fn collect_document_math_macros(blocks: &[OfmBlock], macros: &mut MacroEnv) {
+    for b in blocks {
+        match b {
+            OfmBlock::DisplayMath { latex, .. } => {
+                let _ = macros.process_and_expand(latex);
+            }
+            OfmBlock::Paragraph { content, .. } | OfmBlock::Heading { content, .. } => {
+                collect_inline_math_macros(content, macros);
+            }
+            OfmBlock::BlockQuote { children, .. }
+            | OfmBlock::Callout { children, .. }
+            | OfmBlock::Embed { children, .. } => {
+                collect_document_math_macros(children, macros);
+            }
+            OfmBlock::List { items, .. } => {
+                for item in items {
+                    collect_document_math_macros(&item.blocks, macros);
+                }
+            }
+            OfmBlock::Table { header, rows, .. } => {
+                for c in header {
+                    collect_inline_math_macros(c, macros);
+                }
+                for row in rows {
+                    for c in row {
+                        collect_inline_math_macros(c, macros);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_inline_math_macros(inlines: &[OfmInline], macros: &mut MacroEnv) {
+    for item in inlines {
+        match item {
+            OfmInline::InlineMath(latex) => {
+                let _ = macros.process_and_expand(latex);
+            }
+            OfmInline::Emphasis(c)
+            | OfmInline::Strong(c)
+            | OfmInline::Strikethrough(c)
+            | OfmInline::Highlight(c)
+            | OfmInline::Link { children: c, .. } => {
+                collect_inline_math_macros(c, macros);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn append_block(
     tree: &mut DomTree,
     parent: NodeId,
     block: &OfmBlock,
+    dark_mode: bool,
     fold_counter: &mut usize,
     collapsed_callouts: &HashSet<usize>,
+    macros: &mut MacroEnv,
 ) {
     match block {
         OfmBlock::Heading {
@@ -122,6 +189,25 @@ fn append_block(
         OfmBlock::Paragraph {
             content, block_id, ..
         } => {
+            // Standalone local image paragraph -> render as native ReplacedBox `<figure class="image-embed">`
+            if let Some((dest, width, height)) = single_image_in_paragraph(content) {
+                if let Some(replaced) = load_local_image(dest, width, height) {
+                    let fig = tree.alloc_element("figure");
+                    tree.add_class(fig, "image-embed");
+                    if let Some(bid) = block_id {
+                        tree.set_attr(fig, "data-block-id", bid.as_str());
+                        if let Some(el) = tree.node_mut(fig).as_element_mut() {
+                            el.anchor_id = Some(format!("^{bid}"));
+                        }
+                    }
+                    if let Some(el) = tree.node_mut(fig).as_element_mut() {
+                        el.replaced = Some(replaced);
+                    }
+                    tree.append_child(parent, fig);
+                    return;
+                }
+            }
+
             let p = tree.alloc_element("p");
             if let Some(bid) = block_id {
                 tree.set_attr(p, "data-block-id", bid.as_str());
@@ -135,7 +221,15 @@ fn append_block(
         OfmBlock::BlockQuote { children, .. } => {
             let bq = tree.alloc_element("blockquote");
             for child in children {
-                append_block(tree, bq, child, fold_counter, collapsed_callouts);
+                append_block(
+                    tree,
+                    bq,
+                    child,
+                    dark_mode,
+                    fold_counter,
+                    collapsed_callouts,
+                    macros,
+                );
             }
             tree.append_child(parent, bq);
         }
@@ -191,7 +285,15 @@ fn append_block(
                     tree.set_attr(content_div, "data-collapsed", "true");
                 }
                 for child in children {
-                    append_block(tree, content_div, child, fold_counter, collapsed_callouts);
+                    append_block(
+                        tree,
+                        content_div,
+                        child,
+                        dark_mode,
+                        fold_counter,
+                        collapsed_callouts,
+                        macros,
+                    );
                 }
                 tree.append_child(div, content_div);
             }
@@ -235,13 +337,47 @@ fn append_block(
                             continue;
                         }
                     }
-                    append_block(tree, li, b, fold_counter, collapsed_callouts);
+                    append_block(
+                        tree,
+                        li,
+                        b,
+                        dark_mode,
+                        fold_counter,
+                        collapsed_callouts,
+                        macros,
+                    );
                 }
                 tree.append_child(list, li);
             }
             tree.append_child(parent, list);
         }
         OfmBlock::CodeBlock { lang, code, .. } => {
+            // Native browserless Mermaid vector rendering!
+            if lang
+                .as_deref()
+                .is_some_and(|l| l.eq_ignore_ascii_case("mermaid"))
+            {
+                if let Ok(diag) = render_mermaid_svg(code, dark_mode) {
+                    let div = tree.alloc_element("div");
+                    tree.add_class(div, "mermaid-block");
+                    if let Some(el) = tree.node_mut(div).as_element_mut() {
+                        el.replaced = Some(ReplacedBox {
+                            kind: ReplacedKind::Svg {
+                                tree: diag.tree,
+                                tint_with_text_color: false,
+                                center: true,
+                            },
+                            intrinsic_w: diag.width,
+                            intrinsic_h: diag.height,
+                            explicit_w: None,
+                            explicit_h: None,
+                        });
+                    }
+                    tree.append_child(parent, div);
+                    return;
+                }
+            }
+
             let pre = tree.alloc_element("pre");
             tree.add_class(pre, "code-block");
             let code_el = tree.alloc_element("code");
@@ -268,8 +404,25 @@ fn append_block(
         OfmBlock::DisplayMath { latex, .. } => {
             let div = tree.alloc_element("div");
             tree.add_class(div, "math-block");
-            let txt = tree.alloc_text(latex.trim().to_string());
-            tree.append_child(div, txt);
+            if let Ok(msvg) = render_math_svg(latex, true, 19.0, macros) {
+                if let Some(el) = tree.node_mut(div).as_element_mut() {
+                    el.replaced = Some(ReplacedBox {
+                        kind: ReplacedKind::Svg {
+                            tree: msvg.tree,
+                            tint_with_text_color: true,
+                            center: true,
+                        },
+                        intrinsic_w: msvg.width_px,
+                        intrinsic_h: msvg.height_px,
+                        explicit_w: None,
+                        explicit_h: None,
+                    });
+                }
+            } else {
+                // Graceful fallback to raw LaTeX text if an unsupported TeX macro is encountered
+                let txt = tree.alloc_text(latex.trim().to_string());
+                tree.append_child(div, txt);
+            }
             tree.append_child(parent, div);
         }
         OfmBlock::Table {
@@ -314,6 +467,116 @@ fn append_block(
         OfmBlock::HtmlBlock { html, .. } => {
             ingest_html_block(tree, parent, html, fold_counter, collapsed_callouts);
         }
+        OfmBlock::Embed {
+            target,
+            subpath,
+            title,
+            error,
+            children,
+            ..
+        } => {
+            let wrap = tree.alloc_element("div");
+            tree.add_class(wrap, "internal-embed");
+            tree.add_class(wrap, "markdown-embed");
+
+            let hdr = tree.alloc_element("div");
+            tree.add_class(hdr, "embed-title");
+            let link = tree.alloc_element("a");
+            tree.add_class(link, "internal-link");
+            let full_dest = match subpath {
+                Some(sp) => format!("wikilink:{target}#{sp}"),
+                None => format!("wikilink:{target}"),
+            };
+            if let Some(el) = tree.node_mut(link).as_element_mut() {
+                el.link_dest = Some(full_dest);
+            }
+            let t = tree.alloc_text(format!("↗ {title}"));
+            tree.append_child(link, t);
+            tree.append_child(hdr, link);
+            tree.append_child(wrap, hdr);
+
+            if let Some(err_msg) = error {
+                let err_div = tree.alloc_element("div");
+                tree.add_class(err_div, "embed-error");
+                let et = tree.alloc_text(err_msg.clone());
+                tree.append_child(err_div, et);
+                tree.append_child(wrap, err_div);
+            } else {
+                for child in children {
+                    append_block(
+                        tree,
+                        wrap,
+                        child,
+                        dark_mode,
+                        fold_counter,
+                        collapsed_callouts,
+                        macros,
+                    );
+                }
+            }
+            tree.append_child(parent, wrap);
+        }
+    }
+}
+
+fn single_image_in_paragraph(inlines: &[OfmInline]) -> Option<(&str, Option<u32>, Option<u32>)> {
+    let mut found = None;
+    for item in inlines {
+        match item {
+            OfmInline::Image {
+                dest,
+                width,
+                height,
+                ..
+            } => {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((dest.as_str(), *width, *height));
+            }
+            OfmInline::Text(s) if s.trim().is_empty() => {}
+            OfmInline::SoftBreak | OfmInline::HardBreak => {}
+            _ => return None,
+        }
+    }
+    found
+}
+
+fn load_local_image(dest: &str, width: Option<u32>, height: Option<u32>) -> Option<ReplacedBox> {
+    let path = Path::new(dest);
+    if !path.is_file() {
+        return None;
+    }
+    let is_svg = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+
+    if is_svg {
+        let diag = load_svg_file(path).ok()?;
+        Some(ReplacedBox {
+            kind: ReplacedKind::Svg {
+                tree: diag.tree,
+                tint_with_text_color: false,
+                center: true,
+            },
+            intrinsic_w: diag.width,
+            intrinsic_h: diag.height,
+            explicit_w: width.map(|w| w as f32),
+            explicit_h: height.map(|h| h as f32),
+        })
+    } else {
+        let (pixmap, w, h) = decode_image_to_pixmap(path).ok()?;
+        Some(ReplacedBox {
+            kind: ReplacedKind::Image {
+                pixmap,
+                center: true,
+            },
+            intrinsic_w: w as f32,
+            intrinsic_h: h as f32,
+            explicit_w: width.map(|w| w as f32),
+            explicit_h: height.map(|h| h as f32),
+        })
     }
 }
 
@@ -327,7 +590,6 @@ fn apply_table_align(tree: &mut DomTree, cell: NodeId, align: Option<TableAlign>
 }
 
 fn append_inlines(tree: &mut DomTree, root_parent: NodeId, inlines: &[OfmInline]) {
-    // Stack of currently open paired inline HTML elements (e.g., `<kbd>`, `<span>`, `<sub>`, `<sup>`)
     let mut html_stack: Vec<(String, NodeId)> = Vec::new();
 
     for item in inlines {
@@ -374,6 +636,9 @@ fn append_inlines(tree: &mut DomTree, root_parent: NodeId, inlines: &[OfmInline]
             OfmInline::InlineMath(latex) => {
                 let el = tree.alloc_element("span");
                 tree.add_class(el, "math-inline");
+                if let Some(ed) = tree.node_mut(el).as_element_mut() {
+                    ed.inline_math_latex = Some(latex.clone());
+                }
                 let t = tree.alloc_text(latex.clone());
                 tree.append_child(el, t);
                 tree.append_child(cur_parent, el);
@@ -402,26 +667,36 @@ fn append_inlines(tree: &mut DomTree, root_parent: NodeId, inlines: &[OfmInline]
                 subpath,
                 alias,
                 embed,
+                resolved,
                 ..
             } => {
                 let a = tree.alloc_element("a");
                 tree.add_class(a, if *embed { "internal-embed" } else { "internal-link" });
+                if !*resolved {
+                    tree.add_class(a, "is-unresolved");
+                }
                 let full_dest = match subpath {
-                    Some(sp) => format!("{target}#{sp}"),
-                    None => target.clone(),
+                    Some(sp) if target.is_empty() => format!("#{sp}"),
+                    Some(sp) => format!("wikilink:{target}#{sp}"),
+                    None => format!("wikilink:{target}"),
                 };
                 if let Some(el) = tree.node_mut(a).as_element_mut() {
-                    el.link_dest = Some(full_dest.clone());
+                    el.link_dest = Some(full_dest);
                 }
+                let label_fallback = match subpath {
+                    Some(sp) if !target.is_empty() => format!("{target} > {sp}"),
+                    Some(sp) => sp.clone(),
+                    None => target.clone(),
+                };
                 let display = alias
                     .as_deref()
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .unwrap_or_else(|| {
                         if *embed {
-                            format!("↗ {full_dest}")
+                            format!("↗ {label_fallback}")
                         } else {
-                            full_dest
+                            label_fallback
                         }
                     });
                 let t = tree.alloc_text(display);

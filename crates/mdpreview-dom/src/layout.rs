@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use markup5ever::local_name;
 use mdpreview_kp::{AtomKind, InputAtom, KpAlign, solve_greedy, solve_knuth_plass};
+use mdpreview_math::{MacroEnv, render_math_svg};
 use parley::{
     FontContext, FontFamily, FontStyle as ParleyFontStyle, FontWeight as ParleyFontWeight,
     LayoutContext, StyleProperty,
@@ -15,8 +17,8 @@ use stylo_taffy::{CopyStyleGetters, StyleFlags, TaffyStyloStyle};
 use taffy::prelude::*;
 
 use crate::node::{
-    AtomRenderMeta, DomTree, HyphenGlyphMeta, InlineBlockCache, NodeData, NodeId, ShapedGlyph,
-    ViewportConfig,
+    AtomRenderMeta, DomTree, HyphenGlyphMeta, InlineBlockCache, InlineSvgAtom, NodeData, NodeId,
+    ReplacedBox, ShapedGlyph, ViewportConfig,
 };
 use crate::stylo_glue::{bg_color_of, extract_kp_config, text_color_of};
 
@@ -68,9 +70,10 @@ pub fn compute_document_layout(
     viewport: ViewportConfig,
     font_ctx: Arc<Mutex<FontContext>>,
     use_knuth_plass: bool,
+    macros: &mut MacroEnv,
 ) -> LayoutKpStats {
     classify_layout_tree(tree, tree.html_id);
-    shape_all_inline_roots(tree, &font_ctx);
+    shape_all_inline_roots(tree, &font_ctx, macros);
 
     let root_id = taffy::NodeId::from(tree.html_id.0);
     let mut layout_tree = TaffyDocument {
@@ -114,6 +117,16 @@ fn is_inline_display(style: &ComputedValues) -> bool {
 /// and populate `layout_children` cleanly.
 fn classify_layout_tree(tree: &mut DomTree, id: NodeId) {
     if is_display_none(tree, id) {
+        tree.nodes[id.0].layout_children.clear();
+        tree.nodes[id.0].is_inline_root = false;
+        return;
+    }
+
+    // Replaced elements (Display Math SVGs, Mermaid diagrams, local images) are leaf boxes
+    if tree.nodes[id.0]
+        .as_element()
+        .is_some_and(|e| e.replaced.is_some())
+    {
         tree.nodes[id.0].layout_children.clear();
         tree.nodes[id.0].is_inline_root = false;
         return;
@@ -163,7 +176,11 @@ fn classify_layout_tree(tree: &mut DomTree, id: NodeId) {
     }
 }
 
-fn shape_all_inline_roots(tree: &mut DomTree, font_ctx: &Arc<Mutex<FontContext>>) {
+fn shape_all_inline_roots(
+    tree: &mut DomTree,
+    font_ctx: &Arc<Mutex<FontContext>>,
+    macros: &mut MacroEnv,
+) {
     let inline_roots: Vec<NodeId> = tree
         .nodes
         .iter()
@@ -184,6 +201,7 @@ fn shape_all_inline_roots(tree: &mut DomTree, font_ctx: &Arc<Mutex<FontContext>>
 
         let mut text = String::new();
         let mut spans = Vec::new();
+        let mut inline_svgs: HashMap<usize, InlineSvgAtom> = HashMap::new();
         collect_inline_text_and_spans(
             tree,
             root_id,
@@ -193,8 +211,10 @@ fn shape_all_inline_roots(tree: &mut DomTree, font_ctx: &Arc<Mutex<FontContext>>
             true,
             0.0,
             preserve_newlines,
+            macros,
             &mut text,
             &mut spans,
+            &mut inline_svgs,
         );
 
         if text.is_empty() {
@@ -207,6 +227,7 @@ fn shape_all_inline_roots(tree: &mut DomTree, font_ctx: &Arc<Mutex<FontContext>>
             text,
             &root_style,
             &spans,
+            &inline_svgs,
             preserve_newlines,
         );
         tree.nodes[root_id.0].inline_cache = Some(cache);
@@ -223,8 +244,10 @@ fn collect_inline_text_and_spans(
     is_root: bool,
     baseline_shift: f32,
     no_hyphenate: bool,
+    macros: &mut MacroEnv,
     out_text: &mut String,
     out_spans: &mut Vec<InlineSpanSpec>,
+    inline_svgs: &mut HashMap<usize, InlineSvgAtom>,
 ) {
     let node = &tree.nodes[node_id.0];
     match &node.data {
@@ -233,7 +256,6 @@ fn collect_inline_text_and_spans(
             if preserve_ws {
                 out_text.push_str(raw);
             } else {
-                // Collapse consecutive whitespace runs cleanly
                 let mut prev_space = out_text.ends_with(' ') || out_text.ends_with('\n');
                 for ch in raw.chars() {
                     if ch == '\n' || ch == '\r' || ch == '\t' || ch == ' ' {
@@ -276,6 +298,35 @@ fn collect_inline_text_and_spans(
             let cur_style = node
                 .primary_style()
                 .unwrap_or_else(|| inherited_style.clone());
+
+            // Native inline LaTeX SVG rendered at exact Stylo font-size & embedded as U+FFFC InlineBox!
+            if let Some(ref latex) = el.inline_math_latex {
+                let fsize = cur_style.get_font().font_size.computed_size().px();
+                if let Ok(msvg) = render_math_svg(latex, false, fsize, macros) {
+                    let start = out_text.len();
+                    out_text.push('\u{FFFC}');
+                    inline_svgs.insert(
+                        start,
+                        InlineSvgAtom {
+                            tree: msvg.tree,
+                            width: msvg.width_px,
+                            height: msvg.height_px,
+                            baseline: msvg.baseline_px,
+                            tint_with_text_color: true,
+                        },
+                    );
+                    out_spans.push(InlineSpanSpec {
+                        byte_range: start..out_text.len(),
+                        style: cur_style,
+                        link_dest: inherited_link.map(str::to_string),
+                        is_block_bg_exempt: true,
+                        baseline_shift: 0.0,
+                        no_hyphenate: true,
+                    });
+                    return;
+                }
+            }
+
             let cur_link = el.link_dest.as_deref().or(inherited_link);
             let child_shift = if el.name.local == local_name!("sup") {
                 -4.5
@@ -302,8 +353,10 @@ fn collect_inline_text_and_spans(
                     is_root && cid == node_id,
                     child_shift,
                     child_no_hyph,
+                    macros,
                     out_text,
                     out_spans,
+                    inline_svgs,
                 );
             }
         }
@@ -317,10 +370,11 @@ fn shape_inline_block(
     text: String,
     root_style: &ComputedValues,
     spans: &[InlineSpanSpec],
+    inline_svgs: &HashMap<usize, InlineSvgAtom>,
     preserve_newlines: bool,
 ) -> InlineBlockCache {
     let root_font_size = root_style.get_font().font_size.computed_size().px();
-    let root_line_height = resolve_line_height(root_style, root_font_size);
+    let mut root_line_height = resolve_line_height(root_style, root_font_size);
 
     let mut builder = layout_cx.ranged_builder(font_ctx, &text, 1.0, false);
     push_stylo_font_defaults(&mut builder, root_style, TextBrush {
@@ -408,22 +462,60 @@ fn shape_inline_block(
                 }
 
                 let idx = atoms.len();
-                let atom = if ch == '\n' {
-                    InputAtom {
-                        width: 0.0,
-                        kind: AtomKind::HardBreak {
-                            text_range: range.clone(),
-                            cluster_idx: idx,
-                        },
+                let (atom, inline_svg, final_glyphs) = if ch == '\u{FFFC}' {
+                    if let Some(svg_atom) = inline_svgs.get(&range.start) {
+                        max_ascent = max_ascent.max(svg_atom.baseline + 1.0);
+                        root_line_height = root_line_height.max(svg_atom.height + 6.0);
+                        (
+                            InputAtom {
+                                width: svg_atom.width,
+                                kind: AtomKind::InlineBox {
+                                    id: range.start as u64,
+                                    em_size: font_size,
+                                    cluster_idx: idx,
+                                },
+                            },
+                            Some(svg_atom.clone()),
+                            Vec::new(),
+                        )
+                    } else {
+                        (
+                            InputAtom::glyph_ex(
+                                ' ',
+                                advance,
+                                font_size,
+                                true,
+                                range.clone(),
+                                idx,
+                            ),
+                            None,
+                            Vec::new(),
+                        )
                     }
+                } else if ch == '\n' {
+                    (
+                        InputAtom {
+                            width: 0.0,
+                            kind: AtomKind::HardBreak {
+                                text_range: range.clone(),
+                                cluster_idx: idx,
+                            },
+                        },
+                        None,
+                        Vec::new(),
+                    )
                 } else {
-                    InputAtom::glyph_ex(
-                        ch,
-                        advance,
-                        font_size,
-                        brush.no_hyphenate,
-                        range.clone(),
-                        idx,
+                    (
+                        InputAtom::glyph_ex(
+                            ch,
+                            advance,
+                            font_size,
+                            brush.no_hyphenate,
+                            range.clone(),
+                            idx,
+                        ),
+                        None,
+                        glyphs,
                     )
                 };
 
@@ -443,7 +535,8 @@ fn shape_inline_block(
                     baseline_shift: brush.baseline_shift,
                     ascent: metrics.ascent,
                     descent: metrics.descent,
-                    glyphs,
+                    glyphs: final_glyphs,
+                    inline_svg,
                     ch,
                     text_range: range,
                     link_dest,
@@ -465,6 +558,7 @@ fn shape_inline_block(
                 if let Some(last_meta) = atom_meta.last().cloned() {
                     atom_meta.push(AtomRenderMeta {
                         glyphs: Vec::new(),
+                        inline_svg: None,
                         ch: '\n',
                         text_range: 0..0,
                         background: None,
@@ -715,13 +809,22 @@ impl taffy::LayoutPartialTree for TaffyDocument<'_> {
 
         if !has_children {
             let style = self.style_for(node_id);
+            let replaced = self.tree.nodes[idx]
+                .as_element()
+                .and_then(|e| e.replaced.clone());
             return taffy::compute_leaf_layout(
                 inputs,
                 &style,
                 |_val, _basis| 0.0,
-                |known_dims, _avail| Size {
-                    width: known_dims.width.unwrap_or(0.0),
-                    height: known_dims.height.unwrap_or(0.0),
+                |known_dims, avail_space| {
+                    if let Some(ref rep) = replaced {
+                        measure_replaced_box(rep, known_dims, avail_space)
+                    } else {
+                        Size {
+                            width: known_dims.width.unwrap_or(0.0),
+                            height: known_dims.height.unwrap_or(0.0),
+                        }
+                    }
                 },
             );
         }
@@ -856,6 +959,42 @@ impl taffy::RoundTree for TaffyDocument<'_> {
 
     fn get_hoisted_child_id(&self, _node_id: taffy::NodeId, _index: usize) -> taffy::NodeId {
         unreachable!("no hoisted out-of-flow children in document flow")
+    }
+}
+
+fn measure_replaced_box(
+    rep: &ReplacedBox,
+    known_dims: Size<Option<f32>>,
+    avail_space: Size<AvailableSpace>,
+) -> Size<f32> {
+    let iw = rep.intrinsic_w.max(1.0);
+    let ih = rep.intrinsic_h.max(1.0);
+    let aspect = iw / ih;
+
+    let (mut w, mut h) = match (rep.explicit_w, rep.explicit_h) {
+        (Some(ew), Some(eh)) => (ew.max(1.0), eh.max(1.0)),
+        (Some(ew), None) => (ew.max(1.0), (ew / aspect).max(1.0)),
+        (None, Some(eh)) => ((eh * aspect).max(1.0), eh.max(1.0)),
+        (None, None) => (iw, ih),
+    };
+
+    let max_w = match (avail_space.width, known_dims.width) {
+        (AvailableSpace::Definite(aw), _) => Some(aw.max(1.0)),
+        (_, Some(kw)) => Some(kw.max(1.0)),
+        _ => None,
+    };
+
+    if let Some(mw) = max_w {
+        if w > mw {
+            let scale = mw / w;
+            w = mw;
+            h = (h * scale).max(1.0);
+        }
+    }
+
+    Size {
+        width: known_dims.width.unwrap_or(w.ceil()),
+        height: known_dims.height.unwrap_or(h.ceil()),
     }
 }
 

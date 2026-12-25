@@ -6,6 +6,8 @@ edition.workspace = true
 [dependencies]
 mdpreview-ofm.workspace = true
 mdpreview-kp.workspace = true
+mdpreview-math.workspace = true
+mdpreview-diagram.workspace = true
 mdpreview-render.workspace = true
 style.workspace = true
 style_atoms.workspace = true
@@ -26,6 +28,7 @@ skrifa.workspace = true
 kurbo.workspace = true
 peniko.workspace = true
 color.workspace = true
+vello_cpu.workspace = true
 usvg.workspace = true
 two-face.workspace = true
 syntect.workspace = true

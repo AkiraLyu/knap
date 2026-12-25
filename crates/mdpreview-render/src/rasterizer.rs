@@ -1,12 +1,37 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use kurbo::{Affine, BezPath, Cap, Join, Line, Rect, RoundedRect, Shape, Stroke};
 use peniko::color::{AlphaColor, Srgb};
 use usvg::tiny_skia_path::PathSegment;
-use vello_cpu::{Glyph, Level, Pixmap, RenderContext, RenderSettings, Resources};
+use vello_cpu::color::PremulRgba8;
+use vello_cpu::peniko::{Extend, ImageSampler};
+use vello_cpu::{Glyph, Image, ImageSource, Level, Pixmap, RenderContext, RenderSettings, Resources};
 
 use crate::display_list::{DisplayCommand, DisplayList};
+
+/// Decode a local raster image (PNG, JPEG, WebP, GIF) into a premultiplied `vello_cpu::Pixmap`.
+pub fn decode_image_to_pixmap(path: &Path) -> Result<(Arc<Pixmap>, u32, u32), String> {
+    let img = image::open(path).map_err(|e| format!("image decode error ({}): {e}", path.display()))?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 || w > u16::MAX as u32 || h > u16::MAX as u32 {
+        return Err(format!("unsupported image dimensions {w}x{h}"));
+    }
+    let mut pixmap = Pixmap::new(w as u16, h as u16);
+    for (dst, src) in pixmap.data_mut().iter_mut().zip(rgba.pixels()) {
+        let [r, g, b, a] = src.0;
+        let a_u16 = a as u16;
+        *dst = PremulRgba8 {
+            r: ((r as u16 * a_u16 + 127) / 255) as u8,
+            g: ((g as u16 * a_u16 + 127) / 255) as u8,
+            b: ((b as u16 * a_u16 + 127) / 255) as u8,
+            a,
+        };
+    }
+    Ok((Arc::new(pixmap), w, h))
+}
 
 pub const TILE_HEIGHT_PX: u16 = 512;
 
@@ -110,6 +135,35 @@ pub fn render_region_to_pixmap(
                     ctx.set_transform(base_transform);
                 }
             }
+            DisplayCommand::Image {
+                pixmap,
+                rect,
+                radius,
+            } => {
+                let pw = pixmap.width().max(1) as f64;
+                let ph = pixmap.height().max(1) as f64;
+                let sx = rect.width() / pw;
+                let sy = rect.height() / ph;
+                ctx.set_transform(base_transform);
+                ctx.set_paint_transform(
+                    Affine::translate((rect.x0, rect.y0)) * Affine::scale_non_uniform(sx, sy),
+                );
+                ctx.set_paint(Image {
+                    image: ImageSource::Pixmap(Arc::clone(pixmap)),
+                    sampler: ImageSampler {
+                        x_extend: Extend::Pad,
+                        y_extend: Extend::Pad,
+                        ..Default::default()
+                    },
+                });
+                if *radius > 0.05 {
+                    let path: BezPath = RoundedRect::from_rect(*rect, *radius).to_path(0.1);
+                    ctx.fill_path(&path);
+                } else {
+                    ctx.fill_rect(rect);
+                }
+                ctx.set_paint_transform(Affine::IDENTITY);
+            }
             DisplayCommand::GlyphRun {
                 font,
                 font_size,
@@ -184,6 +238,24 @@ fn usvg_paint_color(paint: &usvg::Paint, opacity: f32, tint: Option<AlphaColor<S
             c.blue as f32 / 255.0,
             opacity.clamp(0.0, 1.0),
         ])),
+        usvg::Paint::LinearGradient(g) => g.stops().first().map(|s| {
+            let c = s.color();
+            AlphaColor::new([
+                c.red as f32 / 255.0,
+                c.green as f32 / 255.0,
+                c.blue as f32 / 255.0,
+                (opacity * s.opacity().get()).clamp(0.0, 1.0),
+            ])
+        }),
+        usvg::Paint::RadialGradient(g) => g.stops().first().map(|s| {
+            let c = s.color();
+            AlphaColor::new([
+                c.red as f32 / 255.0,
+                c.green as f32 / 255.0,
+                c.blue as f32 / 255.0,
+                (opacity * s.opacity().get()).clamp(0.0, 1.0),
+            ])
+        }),
         _ => None,
     }
 }
@@ -202,6 +274,9 @@ fn render_usvg_group(
         match child {
             usvg::Node::Group(g) => {
                 render_usvg_group(ctx, g, local_xform, opacity, tint);
+            }
+            usvg::Node::Text(t) => {
+                render_usvg_group(ctx, t.flattened(), local_xform, opacity, tint);
             }
             usvg::Node::Path(p) => {
                 if !p.is_visible() {

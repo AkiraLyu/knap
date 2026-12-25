@@ -8,7 +8,7 @@ use peniko::color::{AlphaColor, Srgb};
 use style::properties::ComputedValues;
 
 use crate::icons::{callout_icon, chevron_icon};
-use crate::node::{DomTree, InlineBlockCache, NodeId};
+use crate::node::{DomTree, InlineBlockCache, NodeId, ReplacedKind};
 use crate::stylo_glue::{bg_color_of, computed_color_to_peniko, text_color_of};
 
 #[derive(Debug, Clone)]
@@ -258,6 +258,61 @@ fn paint_node(
 
         paint_borders(style, rect, radius, layout.border, builder);
 
+        // Paint block-level replaced vector/image content (Display Math, Mermaid diagrams, local Images)
+        if let Some(el) = node.as_element() {
+            if let Some(ref rep) = el.replaced {
+                let inner_x = (x + layout.border.left + layout.padding.left) as f64;
+                let inner_y = (y + layout.border.top + layout.padding.top) as f64;
+                let inner_w = (w - layout.border.left - layout.border.right - layout.padding.left - layout.padding.right).max(1.0) as f64;
+                let inner_h = (h - layout.border.top - layout.border.bottom - layout.padding.top - layout.padding.bottom).max(1.0) as f64;
+
+                let iw = rep.intrinsic_w.max(1.0) as f64;
+                let ih = rep.intrinsic_h.max(1.0) as f64;
+                let aspect = iw / ih;
+                let (mut draw_w, mut draw_h) = match (rep.explicit_w, rep.explicit_h) {
+                    (Some(ew), Some(eh)) => (ew as f64, eh as f64),
+                    (Some(ew), None) => (ew as f64, ew as f64 / aspect),
+                    (None, Some(eh)) => (eh as f64 * aspect, eh as f64),
+                    (None, None) => (iw, ih),
+                };
+                if draw_w > inner_w {
+                    let s = inner_w / draw_w;
+                    draw_w = inner_w;
+                    draw_h *= s;
+                }
+                if draw_h > inner_h {
+                    let s = inner_h / draw_h;
+                    draw_h = inner_h;
+                    draw_w *= s;
+                }
+
+                let center = match &rep.kind {
+                    ReplacedKind::Svg { center, .. } | ReplacedKind::Image { center, .. } => *center,
+                };
+                let dx = if center {
+                    inner_x + ((inner_w - draw_w) * 0.5).max(0.0)
+                } else {
+                    inner_x
+                };
+                let dy = inner_y + ((inner_h - draw_h) * 0.5).max(0.0);
+                let target_rect = Rect::new(dx, dy, dx + draw_w, dy + draw_h);
+
+                match &rep.kind {
+                    ReplacedKind::Svg {
+                        tree: svg_tree,
+                        tint_with_text_color,
+                        ..
+                    } => {
+                        let tint = tint_with_text_color.then(|| text_color_of(style));
+                        builder.svg(svg_tree.clone(), target_rect, tint);
+                    }
+                    ReplacedKind::Image { pixmap, .. } => {
+                        builder.image(pixmap.clone(), target_rect, radius);
+                    }
+                }
+            }
+        }
+
         // Paint Lucide vector SVG icons & fold chevrons in the left padding gutter of Callout titles and `<summary>`
         if let Some(el) = node.as_element() {
             let icon_color = text_color_of(style);
@@ -467,6 +522,20 @@ fn paint_inline_cache(
                     1.2,
                     meta.color,
                 );
+            }
+
+            // Inline Math vector SVG aligned to the exact mathematical baseline!
+            if let Some(ref isvg) = meta.inline_svg {
+                flush_run(&mut active_run, builder);
+                let top = (baseline_y - isvg.baseline) as f64;
+                let r = Rect::new(
+                    gx as f64,
+                    top,
+                    (gx + isvg.width) as f64,
+                    top + isvg.height as f64,
+                );
+                let tint = isvg.tint_with_text_color.then_some(meta.color);
+                builder.svg(isvg.tree.clone(), r, tint);
             }
 
             if !meta.glyphs.is_empty() {

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use kurbo::{Point, Rect};
 use peniko::FontData;
 use peniko::color::{AlphaColor, Srgb};
+use vello_cpu::Pixmap;
 
 #[derive(Debug, Clone, Copy)]
 pub struct PositionedGlyph {
@@ -33,8 +34,13 @@ pub enum DisplayCommand {
     Svg {
         tree: Arc<usvg::Tree>,
         rect: Rect,
-        /// Optional monochrome tint override (used for CSS `--callout-color` icons).
+        /// Optional monochrome tint override (used for CSS `--callout-color` icons & math).
         tint: Option<AlphaColor<Srgb>>,
+    },
+    Image {
+        pixmap: Arc<Pixmap>,
+        rect: Rect,
+        radius: f64,
     },
     GlyphRun {
         font: FontData,
@@ -195,6 +201,21 @@ impl DisplayListBuilder {
             rect.y0 as f32,
             rect.y1 as f32,
             DisplayCommand::Svg { tree, rect, tint },
+        );
+    }
+
+    pub fn image(&mut self, pixmap: Arc<Pixmap>, rect: Rect, radius: f64) {
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        self.push(
+            rect.y0 as f32,
+            rect.y1 as f32,
+            DisplayCommand::Image {
+                pixmap,
+                rect,
+                radius,
+            },
         );
     }
 

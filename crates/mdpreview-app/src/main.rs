@@ -9,10 +9,11 @@ use mdpreview_dom::{
     DocumentScene, HitRegion, PreviewEngine, RenderOptions, TocHitTarget, ViewportConfig,
     discover_vault_snippets,
 };
-use mdpreview_ofm::OfmDocument;
+use mdpreview_ofm::{OfmDocument, ParseOptions};
 use mdpreview_render::{
     DisplayList, OverlayRect, TileCache, composite_with_sidebar_to_png, render_to_png,
 };
+use mdpreview_vault::{VaultIndex, detect_vault_root, expand_document_embeds};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -37,6 +38,10 @@ enum ThemeArg {
 struct Cli {
     /// Path to the Markdown file to preview
     file: PathBuf,
+
+    /// Explicit Obsidian vault root directory (auto-detects `.obsidian` if omitted)
+    #[arg(long)]
+    vault: Option<PathBuf>,
 
     /// Additional CSS stylesheets or Obsidian CSS snippets (repeatable)
     #[arg(long = "css")]
@@ -128,8 +133,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let engine = PreviewEngine::new();
     let font_init_ms = t_engine0.elapsed().as_secs_f64() * 1000.0;
 
+    let t_vault0 = Instant::now();
+    let vault_root = cli
+        .vault
+        .clone()
+        .unwrap_or_else(|| detect_vault_root(&cli.file));
+    let vault = VaultIndex::build(vault_root);
+    let vault_ms = t_vault0.elapsed().as_secs_f64() * 1000.0;
+
     let t_parse0 = Instant::now();
-    let doc = engine.parse_document(&markdown, cli.strict_line_breaks);
+    let raw_doc = engine.parse_document(&markdown, cli.strict_line_breaks);
+    let parse_opts = ParseOptions {
+        strict_line_breaks: cli.strict_line_breaks,
+    };
+    let (doc, embed_stats) = expand_document_embeds(&raw_doc, Some(&cli.file), &vault, &parse_opts);
     let parse_ms = t_parse0.elapsed().as_secs_f64() * 1000.0;
 
     let zoom = cli.zoom.clamp(0.6, 2.5);
@@ -197,9 +214,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             print_bench(
                 &scene,
                 font_init_ms,
+                vault_ms,
                 parse_ms,
                 rast_ms,
                 total_t0.elapsed().as_secs_f64() * 1000.0,
+                vault.len(),
+                embed_stats.note_embeds_expanded,
             );
         }
         return Ok(());
@@ -209,20 +229,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         print_bench(
             &scene,
             font_init_ms,
+            vault_ms,
             parse_ms,
             0.0,
             total_t0.elapsed().as_secs_f64() * 1000.0,
+            vault.len(),
+            embed_stats.note_embeds_expanded,
         );
     }
 
     let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;
     let proxy = event_loop.create_proxy();
-    let _watcher = start_file_watcher(&cli.file, &css_paths, proxy);
+    let watcher = start_file_watcher(&cli.file, &css_paths, proxy.clone());
 
     let mut app = PreviewApp {
         file_path: cli.file,
         cli_css_paths: cli.css_files,
         no_snippets: cli.no_snippets,
+        vault,
+        nav_back: Vec::new(),
+        nav_forward: Vec::new(),
+        proxy,
+        _watcher: watcher,
         engine,
         doc,
         opts,
@@ -253,23 +281,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn print_bench(
     scene: &DocumentScene,
     font_init_ms: f64,
+    vault_ms: f64,
     parse_ms: f64,
     raster_ms: f64,
     wall_ms: f64,
+    vault_files: usize,
+    embeds_expanded: usize,
 ) {
     let s = &scene.stats;
     eprintln!(
-        "[mdpreview bench] mode={} | font_init={:.2}ms parse={:.2}ms dom={:.2}ms stylo={:.2}ms layout+kp={:.2}ms display_list={:.2}ms raster={:.2}ms | wall={:.2}ms | paras={} lines={} hyphens={} items={}",
+        "[mdpreview bench] mode={} | font_init={:.2}ms vault={:.2}ms({}f) parse+embed={:.2}ms({}e) dom+math+mermaid={:.2}ms stylo={:.2}ms layout+kp={:.2}ms display_list={:.2}ms raster={:.2}ms | wall={:.2}ms | paras={} lines={} hyphens={} items={}",
         if s.use_knuth_plass {
             "knuth-plass"
         } else {
             "greedy"
         },
         font_init_ms,
+        vault_ms,
+        vault_files,
         parse_ms,
+        embeds_expanded,
         s.dom_ms,
         s.style_ms,
         s.layout_kp_ms,
@@ -309,10 +344,21 @@ fn start_file_watcher(
     Some(watcher)
 }
 
+#[derive(Debug, Clone)]
+struct NavEntry {
+    path: PathBuf,
+    scroll_y: f32,
+}
+
 struct PreviewApp {
     file_path: PathBuf,
     cli_css_paths: Vec<PathBuf>,
     no_snippets: bool,
+    vault: VaultIndex,
+    nav_back: Vec<NavEntry>,
+    nav_forward: Vec<NavEntry>,
+    proxy: EventLoopProxy<AppEvent>,
+    _watcher: Option<RecommendedWatcher>,
     engine: PreviewEngine,
     doc: OfmDocument,
     opts: RenderOptions,
@@ -445,13 +491,99 @@ impl PreviewApp {
 
     fn reload_from_disk(&mut self) {
         if let Ok(md) = std::fs::read_to_string(&self.file_path) {
-            self.doc = self
+            let raw = self
                 .engine
                 .parse_document(&md, self.opts.strict_line_breaks);
+            let parse_opts = ParseOptions {
+                strict_line_breaks: self.opts.strict_line_breaks,
+            };
+            let (expanded, _) =
+                expand_document_embeds(&raw, Some(&self.file_path), &self.vault, &parse_opts);
+            self.doc = expanded;
         }
         let css_paths = collect_css_paths(&self.file_path, &self.cli_css_paths, self.no_snippets);
         self.opts.user_css = load_css_files(&css_paths);
         self.relayout();
+    }
+
+    fn open_note(&mut self, target_path: PathBuf, anchor: Option<&str>, restore_scroll: Option<f32>) {
+        let Ok(md) = std::fs::read_to_string(&target_path) else {
+            return;
+        };
+        let raw = self
+            .engine
+            .parse_document(&md, self.opts.strict_line_breaks);
+        let parse_opts = ParseOptions {
+            strict_line_breaks: self.opts.strict_line_breaks,
+        };
+        let (expanded, _) =
+            expand_document_embeds(&raw, Some(&target_path), &self.vault, &parse_opts);
+
+        self.file_path = target_path;
+        self.doc = expanded;
+        self.opts.collapsed_callouts.clear();
+        let css_paths = collect_css_paths(&self.file_path, &self.cli_css_paths, self.no_snippets);
+        self.opts.user_css = load_css_files(&css_paths);
+        self._watcher = start_file_watcher(&self.file_path, &css_paths, self.proxy.clone());
+        self.sync_viewport_and_relayout(true);
+
+        if let Some(y) = restore_scroll {
+            self.scroll_y = y;
+        } else if let Some(anch) = anchor {
+            self.scroll_y = self
+                .find_anchor_y(anch)
+                .unwrap_or(0.0);
+        } else {
+            self.scroll_y = 0.0;
+        }
+        self.clamp_scroll();
+        self.rebuild_toc_panel();
+        if let Some(ref w) = self.window {
+            w.set_title(&self.window_title());
+            w.request_redraw();
+        }
+    }
+
+    fn find_anchor_y(&self, raw_anchor: &str) -> Option<f32> {
+        let key = raw_anchor.trim();
+        if let Some(&y) = self.scene.anchors.get(key) {
+            return Some(y);
+        }
+        let lower = key.to_lowercase();
+        self.scene
+            .anchors
+            .iter()
+            .find(|(k, _)| k.to_lowercase() == lower)
+            .map(|(_, &y)| y)
+            .or_else(|| {
+                self.scene
+                    .toc_items
+                    .iter()
+                    .find(|t| t.title.to_lowercase() == lower)
+                    .map(|t| t.y)
+            })
+    }
+
+    fn navigate_back(&mut self) {
+        let Some(prev) = self.nav_back.pop() else {
+            return;
+        };
+        self.nav_forward.push(NavEntry {
+            path: self.file_path.clone(),
+            scroll_y: self.scroll_y,
+        });
+        self.open_note(prev.path, None, Some(prev.scroll_y));
+    }
+
+    fn navigate_forward(&mut self) {
+        let Some(next) = self.nav_forward.pop() else {
+            return;
+        };
+        self.nav_back.push(NavEntry {
+            path: self.file_path.clone(),
+            scroll_y: self.scroll_y,
+        });
+        self.open_note(next.path, None, Some(next.scroll_y));
     }
 
     fn copy_selection_to_clipboard(&mut self) {
@@ -667,12 +799,37 @@ impl PreviewApp {
                 HitRegion::Link { dest, rect } => {
                     if rect.contains(pt) {
                         if let Some(anchor) = dest.strip_prefix('#') {
-                            if let Some(&target_y) = self.scene.anchors.get(anchor) {
+                            if let Some(target_y) = self.find_anchor_y(anchor) {
                                 self.scroll_y = target_y;
                                 self.clamp_scroll();
                                 if let Some(ref w) = self.window {
                                     w.request_redraw();
                                 }
+                            }
+                        } else if let Some(wiki) = dest.strip_prefix("wikilink:") {
+                            let (target, subpath) = match wiki.split_once('#') {
+                                Some((t, s)) => (t, Some(s)),
+                                None => (wiki, None),
+                            };
+                            if target.is_empty() {
+                                if let Some(sp) = subpath {
+                                    if let Some(target_y) = self.find_anchor_y(sp) {
+                                        self.scroll_y = target_y;
+                                        self.clamp_scroll();
+                                        if let Some(ref w) = self.window {
+                                            w.request_redraw();
+                                        }
+                                    }
+                                }
+                            } else if let Some(resolved) =
+                                self.vault.resolve_target(target, Some(&self.file_path))
+                            {
+                                self.nav_back.push(NavEntry {
+                                    path: self.file_path.clone(),
+                                    scroll_y: self.scroll_y,
+                                });
+                                self.nav_forward.clear();
+                                self.open_note(resolved, subpath, None);
                             }
                         }
                         return;
@@ -771,11 +928,24 @@ impl ApplicationHandler<AppEvent> for PreviewApp {
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let ctrl = self.modifiers.state().control_key();
+                let alt = self.modifiers.state().alt_key();
                 let page = self.opts.viewport.height * 0.85;
                 let mut need_redraw = false;
                 let mut need_relayout = false;
 
                 match event.logical_key.as_ref() {
+                    Key::Named(NamedKey::ArrowLeft) if alt => {
+                        self.navigate_back();
+                    }
+                    Key::Named(NamedKey::ArrowRight) if alt => {
+                        self.navigate_forward();
+                    }
+                    Key::Named(NamedKey::Backspace) | Key::Character("[") if !ctrl => {
+                        self.navigate_back();
+                    }
+                    Key::Character("]") if !ctrl => {
+                        self.navigate_forward();
+                    }
                     Key::Named(NamedKey::Escape) => {
                         if self.selection.is_some() {
                             self.selection = None;
