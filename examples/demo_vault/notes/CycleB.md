@@ -1,5 +1,5 @@
 # Cycle B
 
-回指 CycleA：
+这里再次嵌入 `CycleA`。
 
 ![[CycleA]]
