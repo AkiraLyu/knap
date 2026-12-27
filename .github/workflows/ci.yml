@@ -58,8 +58,10 @@ jobs:
         run: |
           cargo run --bin knap --locked -- --version
           cargo run --bin knap --locked -- \
-            examples/demo_vault/Index.md --toc --bench --render-png /tmp/ci_index.png
+            docs/typography.md --lang en --toc --bench --render-png /tmp/ci_typography.png
           cargo run --bin knap --locked -- \
-            examples/demo_vault/Phase4Showcase.md --toc --bench --render-png /tmp/ci_p4.png
-          test -s /tmp/ci_index.png && test -s /tmp/ci_p4.png
-          ls -lh /tmp/ci_index.png /tmp/ci_p4.png
+            examples/demo_vault/Index.md --lang zh-CN --toc --bench --render-png /tmp/ci_index.png
+          cargo run --bin knap --locked -- \
+            examples/demo_vault/Phase4Showcase.md --lang zh-CN --toc --bench --render-png /tmp/ci_p4.png
+          test -s /tmp/ci_typography.png && test -s /tmp/ci_index.png && test -s /tmp/ci_p4.png
+          ls -lh /tmp/ci_typography.png /tmp/ci_index.png /tmp/ci_p4.png

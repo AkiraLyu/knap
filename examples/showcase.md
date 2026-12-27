@@ -1,61 +1,63 @@
 ---
-title: knap 原生排版与 Obsidian 方言测试样张
+title: knap 中英文排版与 Obsidian 语法样例
 cssclasses:
   - showcase-doc
 tags: [typography/knuth-plass, rust/native, obsidian]
 author: Akira
 ---
 
-# knap 排版与 Obsidian 方言样张
+# knap 中英文排版与 Obsidian 语法样例
 
-本样张用于检验纯 Rust 原生渲染管线在中西文混排、Knuth-Plass 最优断行、CSS 自定义样式以及 Obsidian Flavored Markdown（OFM）扩展语法上的综合表现。%%这段隐藏注释在预览视图中应当完全不可见。%%
+在窗口中按 `p` 切换 Knuth–Plass 断行与贪心断行。保持窗口宽度和缩放倍数不变，比较下方段落的英文断词位置、中文标点和末行长度。%%这段隐藏注释在预览中不可见。%%
 
-## 中西文混排与 Knuth-Plass 断行
+## 中英文混排
 
-在中文长段落排版中，传统贪心断行算法仅依据当前行剩余宽度做局部决策，往往在遇到长英文术语或连续全角标点时产生剧烈的字距波动与孤字寡行。依据《中文排版需求》（CLReq）规范，《标点挤压》、避头尾禁则与中西文自动弹性间距（例如在Rust引擎中接入Stylo与Taffy布局树）应当统一建模于动态规划目标函数中，使整段文字在视觉灰度上均匀协调。 ^kp-intro
+在Rust项目中使用Markdown时，中英文之间即使没有手动输入空格，排版引擎也会根据字符类型调整间距。缩小窗口后，可以观察《中文排版需求》（CLReq）中的书名号和括号在行首、行尾的位置，以及连续全角标点之间的距离。 ^kp-intro
 
-Typography is the art and technique of arranging type to make written language legible, readable, and aesthetically balanced when displayed. By evaluating every legal breakpoint across the entire paragraph simultaneously—including Liang hyphenation for extraordinarily long internationalized technical terminology—the Knuth-Plass dynamic programming solver minimizes global spacing distortion and avoids isolated trailing orphan lines.
+When a long word such as internationalization falls near the end of a line, a paragraph can wrap in several ways. The available width, the selected font, and the spacing between words all influence the final arrangement.
 
-这段示例还包含 ==重点高亮文本==、**粗体强调**、*斜体文字*、~~删除线标记~~、`inline_code()`、快捷键 <kbd>Ctrl</kbd>+<kbd>C</kbd>、化学式 H<sub>2</sub>O 与 2<sup>10</sup>、<span style="color: #f7768e; font-weight: 700;">内联 HTML 样式</span>、数学表达式 $E = mc^2$、内部链接 [[渲染管线设计#显示列表|架构文档]]、嵌入引用 ![[benchmark.png|320x180]]、嵌套标签 #project/knap/v2 以及一段行内脚注^[这是 Obsidian 专有的行内脚注语法，无需在文末手动编号。]。
+这段文字包含 ==高亮==、**粗体**、*斜体*、~~删除线~~、行内代码 `inline_code()`、快捷键 <kbd>Ctrl</kbd>+<kbd>C</kbd>、化学式 H<sub>2</sub>O、幂运算 2<sup>10</sup>、<span style="color: #f7768e; font-weight: 700;">自定义颜色</span>、行内公式 $E = mc^2$ 和嵌套标签 #project/knap/v2。点击 [[demo_vault/notes/Architecture#显示列表|显示列表]] 可以跳转到另一篇笔记的指定章节。^[按 Backspace 返回本页。]
 
-> [!tip] Knuth-Plass 排版提示
-> 在原生窗口中按 `p` 键可实时切换 Knuth-Plass 最优断行与传统贪心断行，按 `t` 键可即时切换暗色与亮色主题，按 `o` 键展开或收起目录大纲侧栏，拖选文字后按 `Ctrl+C` 可直接复制至剪贴板。
+> [!tip]
+> 按 `o` 切换大纲侧栏，按 `t` 切换深色和浅色主题。拖动鼠标选择跨行文字后按 `Ctrl+C` 复制，排版时自动插入的换行和连字符不会进入剪贴板。
 
-> [!warning]- 折叠 Callout 测试（默认收起）
-> 展开后可见的嵌套说明内容：窗口在首帧呈现前即完成全量预排版并生成 Y 轴有序矢量显示列表。
+> [!warning]- 可折叠提示框
+> 类型标记 `[!warning]` 后的减号使提示框默认收起。点击提示框标题可以展开或收起正文。
 
 <details open>
-<summary>原生 html5ever 折叠块（点击可切换收起）</summary>
-<p>此处内容直接由 <code>html5ever</code> 解析为真实 DOM 节点，并经由 <strong>Stylo</strong> 样式引擎完成级联计算与排版。</p>
+<summary>HTML 折叠内容</summary>
+<p>这个块使用 <code>details</code> 和 <code>summary</code> 元素，<code>open</code> 属性让它在打开文档时展开。</p>
 </details>
 
-## 任务列表与表格布局
+## 本地图片
 
-- [ ] 阶段三：接入 `RaTeX` 原生公式与 `Merman` Mermaid 矢量渲染
-- [/] 阶段二：验证 `two-face` 语法高亮、SVG 图标与社区 CSS 片段
-- [-] 放弃高开销多进程 WebView 路线
-- [x] 阶段一：打通 `Parley` 塑形与中西文 K-P 最优断行闭环
+![[demo_vault/assets/pipeline_badge.svg|620]]
 
-| 核心模块 | 底层依赖 | 核心职责 | 目标指标 |
-| :--- | :---: | :--- | ---: |
-| `knap-ofm` | `pulldown-cmark` | OFM 偏移解析与语义 AST | < 2 ms |
-| `knap-kp` | `hypher` | 中西文 K-P 最优断行与标点挤压 | < 3 ms |
-| `knap-dom` | `stylo` + `taffy` + `parley` | CSS 级联、盒布局与文本塑形 | < 15 ms |
-| `knap-render` | `vello_cpu` + `usvg` | Y 轴显示列表、矢量 SVG 与瓦片缓存 | 120 Hz |
+## 任务状态与表格
 
-## 代码语法高亮与公式块
+- [ ] 在窄窗口中查看英文断词
+- [/] 对比两种断行算法
+- [-] 手动插入断词连字符
+- [x] 加载中英文混排样例
+
+| 模块 | 依赖库 | 职责 |
+| :--- | :---: | ---: |
+| `knap-ofm` | `pulldown-cmark` | 解析 Markdown |
+| `knap-kp` | `hypher` | 计算断行位置和英文断词点 |
+| `knap-dom` | `stylo`、`taffy`、`parley` | 计算样式、布局和字形位置 |
+| `knap-render` | `vello_cpu`、`usvg` | 渲染显示列表并缓存分块图像 |
+
+## 代码高亮与公式
 
 ```rust
-use knap_kp::{InputAtom, KpConfig, KpResult};
+use knap_kp::{InputAtom, KpConfig, solve_knuth_plass};
 
-/// 3-stage TeX fallback: pretolerance -> tolerance -> emergencystretch
-pub fn solve_knuth_plass(atoms: &[InputAtom], width: f32, cfg: &KpConfig) -> KpResult {
-    let items = build_kp_items(atoms, cfg, false);
-    let label = "knuth-plass";
-    run_dp(atoms, &items, width.max(1.0), cfg, cfg.pretolerance, 0.0, 1)
+pub fn line_count(atoms: &[InputAtom], width: f32) -> usize {
+    let result = solve_knuth_plass(atoms, width, &KpConfig::default());
+    result.lines.len()
 }
 ```
 
 $$
-d = (l + b)^2 + p^2, \quad b = \min\left(10000,\ \lfloor 100 |r|^3 + 0.5 \rfloor\right)
+\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
 $$

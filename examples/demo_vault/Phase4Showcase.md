@@ -1,31 +1,31 @@
 ---
-title: knap Phase 4 — Canvas、PDF、Bases 与磁盘字体缓存样张
+title: knap 画布、PDF 与笔记库查询
 tags: [obsidian/bases, json-canvas, pdf, rust/typography]
 ---
 
-# knap 阶段四高级方言与性能样张
+# 画布、PDF 与笔记库查询
 
-本页展示零浏览器内核下的全量高级 Obsidian 方言：原生 JSON Canvas 1.0 矢量图、基于 `hayro` 的指定页码 PDF 嵌入、Obsidian Bases YAML 查询与多视图（表格、看板、卡片）以及 `query` 嵌入式全文检索，同时全程由统一 `fontique` 与磁盘字体缓存加速。
+画布和 PDF 来自笔记库的 `assets/` 目录。表格和看板共用 `Roadmap.base` 中的视图定义，卡片和检索结果则由本页的 `base` 和 `query` 代码块生成。
 
-## 原生 JSON Canvas 1.0 矢量渲染
+## JSON Canvas 画布
 
 ![[engine_architecture.canvas]]
 
-## 原生 `hayro` PDF 指定页码嵌入（Page 2）
+## PDF 指定页码
 
-通过 `![[typography_spec.pdf#page=2|640]]` 精确提取并 2x 光栅化多页 PDF 的第 2 页：
+`![[typography_spec.pdf#page=2|640]]` 指定第 2 页，显示宽度为 640 逻辑像素。PDF 中的耗时图表属于示例文件的内容。要查看本机的排版耗时，请在启动时添加 `--bench`。
 
 ![[typography_spec.pdf#page=2|640]]
 
-## Obsidian Bases 表格视图（含公式与列汇总）
+## 表格与列汇总
 
 ![[Roadmap.base#研发总览表]]
 
-## Obsidian Bases 看板视图（按 `status` 分组）
+## 按状态分组的看板
 
 ![[Roadmap.base#状态看板]]
 
-## 内联 `base` 代码块卡片视图
+## 高优先级卡片
 
 ```base
 filters:
@@ -45,7 +45,7 @@ views:
         direction: DESC
 ```
 
-## Obsidian `query` 嵌入式检索块
+## 笔记检索
 
 ```query
 tag:#rust path:notes -Cycle
