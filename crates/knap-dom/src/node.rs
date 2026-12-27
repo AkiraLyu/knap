@@ -69,6 +69,7 @@ pub struct ReplacedBox {
 
 #[derive(Debug, Clone)]
 pub struct InlineSvgAtom {
+    pub latex: String,
     pub tree: Arc<usvg::Tree>,
     pub width: f32,
     pub height: f32,

@@ -31,6 +31,11 @@ pub struct SelectableLine {
     pub y1: f32,
     /// `(x_start, x_end, char)` in document logical coordinates.
     pub chars: Vec<(f32, f32, char)>,
+    // Each hit box corresponds to a whole cluster, which may contain several
+    // scalars or stand for a rendered equation. Offsets index the copy text.
+    text: String,
+    offsets: Vec<usize>,
+    separator_before: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -57,17 +62,22 @@ pub struct DocumentScene {
 }
 
 impl DocumentScene {
-    fn normalize_pair(p0: (f32, f32), p1: (f32, f32)) -> ((f32, f32), (f32, f32)) {
-        if p0.1 < p1.1 || ((p0.1 - p1.1).abs() < 4.0 && p0.0 <= p1.0) {
-            (p0, p1)
+    fn normalize_pair(&self, p0: (f32, f32), p1: (f32, f32)) -> ((f32, f32), (f32, f32)) {
+        let same_line = self
+            .selectable_lines
+            .iter()
+            .any(|line| line.y0 <= p0.1.min(p1.1) && p0.1.max(p1.1) <= line.y1);
+        let in_order = if same_line {
+            p0.0 <= p1.0
         } else {
-            (p1, p0)
-        }
+            p0.1 <= p1.1
+        };
+        if in_order { (p0, p1) } else { (p1, p0) }
     }
 
     /// Compute per-line highlight rectangles in document logical coordinates for translucent selection overlay.
     pub fn selection_rects(&self, p0: (f32, f32), p1: (f32, f32)) -> Vec<Rect> {
-        let (start, end) = Self::normalize_pair(p0, p1);
+        let (start, end) = self.normalize_pair(p0, p1);
         let mut rects = Vec::new();
         for line in &self.selectable_lines {
             if line.y1 < start.1 || line.y0 > end.1 {
@@ -102,7 +112,7 @@ impl DocumentScene {
 
     /// Extract plain logical text selected between two document logical points.
     pub fn extract_selection(&self, p0: (f32, f32), p1: (f32, f32)) -> String {
-        let (start, end) = Self::normalize_pair(p0, p1);
+        let (start, end) = self.normalize_pair(p0, p1);
         let mut out = String::new();
         for line in &self.selectable_lines {
             if line.y1 < start.1 || line.y0 > end.1 {
@@ -111,7 +121,7 @@ impl DocumentScene {
             let same_start = start.1 >= line.y0 && start.1 <= line.y1;
             let same_end = end.1 >= line.y0 && end.1 <= line.y1;
             let mut wrote = false;
-            for &(x0, x1, ch) in &line.chars {
+            for (i, &(x0, x1, _)) in line.chars.iter().enumerate() {
                 let cx = (x0 + x1) * 0.5;
                 if same_start && cx < start.0 {
                     continue;
@@ -119,14 +129,14 @@ impl DocumentScene {
                 if same_end && cx > end.0 {
                     continue;
                 }
-                out.push(ch);
+                if !wrote && !out.is_empty() {
+                    out.push_str(&line.separator_before);
+                }
+                out.push_str(&line.text[line.offsets[i]..line.offsets[i + 1]]);
                 wrote = true;
             }
-            if wrote && !same_end {
-                out.push('\n');
-            }
         }
-        out.trim_end_matches('\n').to_string()
+        out
     }
 
     /// Return word selection endpoints for double-click at document logical coordinate `pt`.
@@ -466,6 +476,7 @@ fn paint_inline_cache(
     let lh = cache.line_height;
     let leading_half = ((lh - cache.max_ascent * 1.25) * 0.5).max(0.0);
 
+    let mut previous_end = None;
     for (line_idx, line) in res.lines.iter().enumerate() {
         let line_top = origin_y + (line_idx as f32) * lh;
         let baseline_y = line_top + leading_half + cache.max_ascent;
@@ -496,11 +507,31 @@ fn paint_inline_cache(
 
         let mut sel_chars = Vec::with_capacity(line.placements.len());
 
+        let mut text = String::new();
+        let mut offsets = Vec::with_capacity(line.placements.len() + 1);
+        let mut separator_before = String::new();
         for p in &line.placements {
             let Some(meta) = cache.atom_meta.get(p.atom_idx) else {
                 continue;
             };
             let gx = origin_x + p.x;
+            if sel_chars.is_empty() {
+                // A soft wrap may have discarded a space, or split a word
+                // without consuming anything. Only source breaks add newlines.
+                let gap = previous_end
+                    .and_then(|end| cache.text.get(end..meta.text_range.start))
+                    .unwrap_or("\n");
+                separator_before.push_str(gap);
+            }
+            previous_end = Some(meta.text_range.end);
+            offsets.push(text.len());
+            if let Some(svg) = &meta.inline_svg {
+                text.push('$');
+                text.push_str(&svg.latex);
+                text.push('$');
+            } else {
+                text.push_str(&cache.text[meta.text_range.clone()]);
+            }
             sel_chars.push((gx, gx + p.width, meta.ch));
 
             if let Some(bg) = meta.background {
@@ -632,7 +663,11 @@ fn paint_inline_cache(
 
         flush_run(&mut active_run, builder);
         if !sel_chars.is_empty() {
+            offsets.push(text.len());
             selectable_lines.push(SelectableLine {
+                text,
+                offsets,
+                separator_before,
                 y0: line_top,
                 y1: line_bottom,
                 chars: sel_chars,

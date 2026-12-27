@@ -1675,7 +1675,7 @@ dependencies = [
 
 [[package]]
 name = "knap-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arboard",
  "clap",
@@ -1694,7 +1694,7 @@ dependencies = [
 
 [[package]]
 name = "knap-diagram"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fontique",
  "hayro",
@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "knap-dom"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "app_units",
  "color",
@@ -1744,14 +1744,14 @@ dependencies = [
 
 [[package]]
 name = "knap-kp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hypher",
 ]
 
 [[package]]
 name = "knap-math"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "latex-rust",
  "usvg",
@@ -1759,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "knap-ofm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "memchr",
  "pulldown-cmark",
@@ -1768,7 +1768,7 @@ dependencies = [
 
 [[package]]
 name = "knap-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "color",
  "image",
@@ -1781,7 +1781,7 @@ dependencies = [
 
 [[package]]
 name = "knap-vault"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ignore",
  "knap-ofm",

@@ -268,6 +268,11 @@ pub fn build_kp_items(atoms: &[InputAtom], config: &KpConfig, allow_hyphens: boo
                         continue;
                     }
                     let next_class = next.class();
+                    if *class == CharClass::NonBreakingSpace
+                        || next_class == CharClass::NonBreakingSpace
+                    {
+                        continue;
+                    }
                     let em = (*em_size).max(next.em_size());
 
                     // 1. Inseparable pairs (—— / ……) cannot break
@@ -481,42 +486,40 @@ fn mark_latin_hyphen_points(atoms: &[InputAtom], hyphen_breaks: &mut [bool]) {
             no_hyphenate: false,
             ..
         } = atoms[i].kind
+            && ch.is_ascii_alphabetic()
         {
-            if ch.is_ascii_alphabetic() {
-                word.clear();
-                word_indices.clear();
-                while i < n {
-                    if let AtomKind::GlyphCluster {
-                        ch: c,
-                        no_hyphenate: false,
-                        ..
-                    } = atoms[i].kind
-                    {
-                        if c.is_ascii_alphabetic() {
-                            word.push(c);
-                            word_indices.push(i);
-                            i += 1;
-                            continue;
-                        }
-                    }
-                    break;
+            word.clear();
+            word_indices.clear();
+            while i < n {
+                if let AtomKind::GlyphCluster {
+                    ch: c,
+                    no_hyphenate: false,
+                    ..
+                } = atoms[i].kind
+                    && c.is_ascii_alphabetic()
+                {
+                    word.push(c);
+                    word_indices.push(i);
+                    i += 1;
+                    continue;
                 }
-                if word.len() >= 5 {
-                    let mut byte_pos = 0usize;
-                    let syllables: Vec<&str> =
-                        hypher::hyphenate(&word, hypher::Lang::English).collect();
-                    if syllables.len() > 1 {
-                        for syl in &syllables[..syllables.len() - 1] {
-                            byte_pos += syl.len();
-                            if byte_pos >= 2 && word.len() - byte_pos >= 3 {
-                                let atom_idx = word_indices[byte_pos - 1];
-                                hyphen_breaks[atom_idx] = true;
-                            }
-                        }
-                    }
-                }
-                continue;
+                break;
             }
+            if word.len() >= 5 {
+                let mut byte_pos = 0usize;
+                let syllables: Vec<&str> =
+                    hypher::hyphenate(&word, hypher::Lang::English).collect();
+                if syllables.len() > 1 {
+                    for syl in &syllables[..syllables.len() - 1] {
+                        byte_pos += syl.len();
+                        if byte_pos >= 2 && word.len() - byte_pos >= 3 {
+                            let atom_idx = word_indices[byte_pos - 1];
+                            hyphen_breaks[atom_idx] = true;
+                        }
+                    }
+                }
+            }
+            continue;
         }
         i += 1;
     }

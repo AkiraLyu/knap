@@ -10,27 +10,16 @@ use crate::ast::{
 };
 use crate::inline::{InlineContext, expand_ofm_inlines, parse_image_dimensions};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ParseOptions {
     /// Obsidian default is `false` (single newline breaks line).
     /// When `true`, follows CommonMark strict line breaks.
     pub strict_line_breaks: bool,
 }
 
-impl Default for ParseOptions {
-    fn default() -> Self {
-        Self {
-            strict_line_breaks: false,
-        }
-    }
-}
-
 pub fn parse_ofm(input: &str, opts: &ParseOptions) -> OfmDocument {
     let (frontmatter, body_offset) = extract_frontmatter(input);
     let body = &input[body_offset..];
-    // Strip multiline block comments `%% ... %%` outside code fences while keeping offsets aligned by masking with spaces
-    let sanitized = strip_multiline_comments_preserving_len(body);
-
     let mut cmark_opts = Options::empty();
     cmark_opts.insert(Options::ENABLE_TABLES);
     cmark_opts.insert(Options::ENABLE_FOOTNOTES);
@@ -38,11 +27,12 @@ pub fn parse_ofm(input: &str, opts: &ParseOptions) -> OfmDocument {
     cmark_opts.insert(Options::ENABLE_TASKLISTS);
     cmark_opts.insert(Options::ENABLE_MATH);
 
-    let parser = Parser::new_ext(&sanitized, cmark_opts).into_offset_iter();
+    let filtered = CommentFilter::new(body, cmark_opts);
+    let parser = Parser::new_ext(&filtered.text, cmark_opts).into_offset_iter();
 
     let mut builder = AstBuilder::new(body, body_offset, opts.strict_line_breaks);
     for (event, range) in parser {
-        builder.handle_event(event, range);
+        builder.handle_event(event, filtered.original_range(range));
     }
 
     builder.finish(frontmatter)
@@ -76,58 +66,58 @@ fn extract_frontmatter(input: &str) -> (Frontmatter, usize) {
 
     let yaml_src = &rest[..yaml_end];
     let mut fm = Frontmatter::default();
-    if let Ok(docs) = YamlLoader::load_from_str(yaml_src) {
-        if let Some(Yaml::Hash(map)) = docs.first() {
-            for (k, v) in map {
-                let Some(key) = k.as_str() else { continue };
-                let prop = yaml_to_prop(v);
-                match key {
-                    "title" => {
-                        if let PropertyValue::Text(s) = &prop {
-                            fm.title = Some(s.clone());
+    if let Ok(docs) = YamlLoader::load_from_str(yaml_src)
+        && let Some(Yaml::Hash(map)) = docs.first()
+    {
+        for (k, v) in map {
+            let Some(key) = k.as_str() else { continue };
+            let prop = yaml_to_prop(v);
+            match key {
+                "title" => {
+                    if let PropertyValue::Text(s) = &prop {
+                        fm.title = Some(s.clone());
+                    }
+                }
+                "cssclasses" | "cssclass" => match &prop {
+                    PropertyValue::Text(s) => {
+                        for cls in s.split(|c: char| c.is_whitespace() || c == ',') {
+                            if !cls.is_empty() {
+                                fm.cssclasses.push(cls.to_string());
+                            }
                         }
                     }
-                    "cssclasses" | "cssclass" => match &prop {
-                        PropertyValue::Text(s) => {
-                            for cls in s.split(|c: char| c.is_whitespace() || c == ',') {
-                                if !cls.is_empty() {
-                                    fm.cssclasses.push(cls.to_string());
-                                }
-                            }
-                        }
-                        PropertyValue::List(items) => {
-                            fm.cssclasses.extend(items.iter().cloned());
-                        }
-                        _ => {}
-                    },
-                    "tags" | "tag" => match &prop {
-                        PropertyValue::Text(s) => {
-                            for t in s.split(|c: char| c.is_whitespace() || c == ',') {
-                                let t = t.trim_start_matches('#');
-                                if !t.is_empty() {
-                                    fm.tags.push(t.to_string());
-                                }
-                            }
-                        }
-                        PropertyValue::List(items) => {
-                            for item in items {
-                                let t = item.trim_start_matches('#');
-                                if !t.is_empty() {
-                                    fm.tags.push(t.to_string());
-                                }
-                            }
-                        }
-                        _ => {}
-                    },
-                    "aliases" | "alias" => match &prop {
-                        PropertyValue::Text(s) => fm.aliases.push(s.clone()),
-                        PropertyValue::List(items) => fm.aliases.extend(items.iter().cloned()),
-                        _ => {}
-                    },
+                    PropertyValue::List(items) => {
+                        fm.cssclasses.extend(items.iter().cloned());
+                    }
                     _ => {}
-                }
-                fm.properties.push((key.to_string(), prop));
+                },
+                "tags" | "tag" => match &prop {
+                    PropertyValue::Text(s) => {
+                        for t in s.split(|c: char| c.is_whitespace() || c == ',') {
+                            let t = t.trim_start_matches('#');
+                            if !t.is_empty() {
+                                fm.tags.push(t.to_string());
+                            }
+                        }
+                    }
+                    PropertyValue::List(items) => {
+                        for item in items {
+                            let t = item.trim_start_matches('#');
+                            if !t.is_empty() {
+                                fm.tags.push(t.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                },
+                "aliases" | "alias" => match &prop {
+                    PropertyValue::Text(s) => fm.aliases.push(s.clone()),
+                    PropertyValue::List(items) => fm.aliases.extend(items.iter().cloned()),
+                    _ => {}
+                },
+                _ => {}
             }
+            fm.properties.push((key.to_string(), prop));
         }
     }
 
@@ -158,100 +148,77 @@ fn yaml_to_prop(v: &Yaml) -> PropertyValue {
     }
 }
 
-/// Mask multiline Obsidian `%% ... %%` comments with spaces (preserving newlines and byte length)
-/// while skipping fenced code blocks and inline code spans.
-fn strip_multiline_comments_preserving_len(src: &str) -> String {
-    if !src.contains("%%") {
-        return src.to_string();
-    }
-    let mut out = src.as_bytes().to_vec();
-    let bytes = src.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-    let mut in_fence = false;
-    let mut fence_char = b'`';
-    let mut fence_len = 0usize;
-    let mut at_line_start = true;
-    let mut in_inline_code = 0usize;
+/// Remove comments before Markdown can split their delimiters across inline
+/// nodes. Keep a sparse offset map so spans still address the original note.
+struct CommentFilter<'a> {
+    text: std::borrow::Cow<'a, str>,
+    // (offset in filtered text, cumulative bytes removed)
+    cuts: Vec<(usize, usize)>,
+}
 
-    while i < len {
-        if at_line_start && in_inline_code == 0 {
-            let mut j = i;
-            let mut indent = 0;
-            while j < len && bytes[j] == b' ' && indent < 3 {
-                j += 1;
-                indent += 1;
-            }
-            if j < len && (bytes[j] == b'`' || bytes[j] == b'~') {
-                let ch = bytes[j];
-                let mut count = 0;
-                while j + count < len && bytes[j + count] == ch {
-                    count += 1;
-                }
-                if count >= 3 {
-                    if !in_fence {
-                        in_fence = true;
-                        fence_char = ch;
-                        fence_len = count;
-                    } else if ch == fence_char && count >= fence_len {
-                        in_fence = false;
-                    }
-                    // Skip rest of line
-                    while i < len && bytes[i] != b'\n' {
-                        i += 1;
-                    }
-                    if i < len {
-                        i += 1;
-                    }
-                    at_line_start = true;
-                    continue;
-                }
-            }
+impl<'a> CommentFilter<'a> {
+    fn new(src: &'a str, options: Options) -> Self {
+        if !src.contains("%%") {
+            return Self {
+                text: src.into(),
+                cuts: Vec::new(),
+            };
         }
-
-        if in_fence {
-            at_line_start = bytes[i] == b'\n';
-            i += 1;
-            continue;
-        }
-
-        if bytes[i] == b'`' {
-            let mut ticks = 0;
-            while i + ticks < len && bytes[i + ticks] == b'`' {
-                ticks += 1;
+        // Use the same Markdown rules for indented/fenced code, code spans
+        // and math as the document parser, including nested containers.
+        let mut literals = Parser::new_ext(src, options)
+            .into_offset_iter()
+            .filter_map(|(event, range)| {
+                matches!(
+                    event,
+                    Event::Start(Tag::CodeBlock(_))
+                        | Event::Code(_)
+                        | Event::InlineMath(_)
+                        | Event::DisplayMath(_)
+                )
+                .then_some(range)
+            })
+            .peekable();
+        let mut text = String::with_capacity(src.len());
+        let mut cuts = Vec::new();
+        let mut start = None;
+        let mut copied = 0;
+        for (pos, _) in src.match_indices("%%") {
+            while literals.peek().is_some_and(|r| r.end <= pos) {
+                literals.next();
             }
-            if in_inline_code == 0 {
-                in_inline_code = ticks;
-            } else if in_inline_code == ticks {
-                in_inline_code = 0;
-            }
-            i += ticks;
-            at_line_start = false;
-            continue;
-        }
-
-        if in_inline_code == 0 && bytes[i] == b'%' && i + 1 < len && bytes[i + 1] == b'%' {
-            // Find matching closing `%%`
-            if let Some(rel) = src[i + 2..].find("%%") {
-                let end = i + 2 + rel + 2;
-                if src[i..end].contains('\n') {
-                    for b in &mut out[i..end] {
-                        if *b != b'\n' && *b != b'\r' {
-                            *b = b' ';
-                        }
-                    }
-                }
-                i = end;
-                at_line_start = false;
+            if literals.peek().is_some_and(|r| r.contains(&pos))
+                || src.as_bytes()[..pos]
+                    .iter()
+                    .rev()
+                    .take_while(|&&b| b == b'\\')
+                    .count()
+                    % 2
+                    == 1
+            {
                 continue;
             }
+            if let Some(open) = start.take() {
+                text.push_str(&src[copied..open]);
+                copied = pos + 2;
+                cuts.push((text.len(), copied - text.len()));
+            } else {
+                start = Some(pos);
+            }
         }
-
-        at_line_start = bytes[i] == b'\n';
-        i += 1;
+        text.push_str(&src[copied..]);
+        Self {
+            text: text.into(),
+            cuts,
+        }
     }
 
-    String::from_utf8(out).unwrap_or_else(|_| src.to_string())
+    fn original_range(&self, range: Range<usize>) -> Range<usize> {
+        let shift = |n: usize| n.checked_sub(1).map_or(0, |i| self.cuts[i].1);
+        let start = range.start + shift(self.cuts.partition_point(|&(at, _)| at <= range.start));
+        let end = range.end + shift(self.cuts.partition_point(|&(at, _)| at < range.end));
+        start..end.max(start)
+    }
 }
 
 enum BlockFrame {
@@ -624,11 +591,11 @@ impl<'a> AstBuilder<'a> {
                                         && !matches!(i, OfmInline::Text(t) if t.trim().is_empty())
                                 })
                                 .collect();
-                            if block_id.is_none() {
-                                if let Some(id) = is_standalone_block_id(&rem_non_break) {
-                                    block_id = Some(id);
-                                    rem_non_break.clear();
-                                }
+                            if block_id.is_none()
+                                && let Some(id) = is_standalone_block_id(&rem_non_break)
+                            {
+                                block_id = Some(id);
+                                rem_non_break.clear();
                             }
                             if rem_non_break.is_empty() {
                                 if let Some(ref bid) = block_id {
@@ -660,10 +627,10 @@ impl<'a> AstBuilder<'a> {
                         }
                         let expanded = expand_ofm_inlines(inlines, &mut self.inline_ctx);
                         // Check if paragraph is a standalone block-id line `^id` attaching to preceding block
-                        if let Some(standalone_id) = is_standalone_block_id(&expanded) {
-                            if self.attach_block_id_to_prev(&standalone_id, span.clone()) {
-                                return;
-                            }
+                        if let Some(standalone_id) = is_standalone_block_id(&expanded)
+                            && self.attach_block_id_to_prev(&standalone_id, span.clone())
+                        {
+                            return;
                         }
                         let (content, block_id) = extract_trailing_block_id(expanded);
                         if let Some(ref bid) = block_id {
@@ -727,10 +694,10 @@ impl<'a> AstBuilder<'a> {
                                 block_id: bid,
                                 span: span.clone(),
                             });
-                        } else if task.is_some() {
-                            if let Some(OfmBlock::Paragraph { content, .. }) = blocks.first_mut() {
-                                strip_leading_custom_checkbox_text(content);
-                            }
+                        } else if task.is_some()
+                            && let Some(OfmBlock::Paragraph { content, .. }) = blocks.first_mut()
+                        {
+                            strip_leading_custom_checkbox_text(content);
                         }
                         let block_id = blocks.last().and_then(block_id_of).map(str::to_string);
                         if let Some(BlockFrame::List { items, .. }) = self.block_stack.last_mut() {
@@ -778,10 +745,9 @@ impl<'a> AstBuilder<'a> {
                         in_head,
                         ..
                     }) = self.block_stack.last_mut()
+                        && !*in_head
                     {
-                        if !*in_head {
-                            rows.push(std::mem::take(current_row));
-                        }
+                        rows.push(std::mem::take(current_row));
                     }
                 }
                 TagEnd::TableCell => {
@@ -905,10 +871,10 @@ impl<'a> AstBuilder<'a> {
             Event::HardBreak => self.push_inline(OfmInline::HardBreak),
             Event::Rule => self.push_block(OfmBlock::ThematicBreak { span: abs }),
             Event::TaskListMarker(checked) => {
-                if let Some(BlockFrame::ListItem { task, .. }) = self.block_stack.last_mut() {
-                    if task.is_none() {
-                        *task = Some(if checked { 'x' } else { ' ' });
-                    }
+                if let Some(BlockFrame::ListItem { task, .. }) = self.block_stack.last_mut()
+                    && task.is_none()
+                {
+                    *task = Some(if checked { 'x' } else { ' ' });
                 }
             }
             Event::FootnoteReference(label) => {
@@ -1048,7 +1014,7 @@ fn detect_custom_task_marker(raw_item: &str) -> Option<char> {
     None
 }
 
-fn strip_leading_custom_checkbox_text(content: &mut Vec<OfmInline>) {
+fn strip_leading_custom_checkbox_text(content: &mut [OfmInline]) {
     if let Some(OfmInline::Text(first)) = content.first_mut() {
         let bytes = first.as_bytes();
         if bytes.len() >= 4 && bytes[0] == b'[' && bytes[2] == b']' && bytes[3] == b' ' {
@@ -1176,10 +1142,10 @@ fn is_standalone_block_id(inlines: &[OfmInline]) -> Option<String> {
     }
     if let OfmInline::Text(t) = &inlines[0] {
         let trimmed = t.trim();
-        if let Some(id) = trimmed.strip_prefix('^') {
-            if is_valid_block_id(id) {
-                return Some(id.to_string());
-            }
+        if let Some(id) = trimmed.strip_prefix('^')
+            && is_valid_block_id(id)
+        {
+            return Some(id.to_string());
         }
     }
     None
@@ -1204,10 +1170,10 @@ fn extract_trailing_block_id(mut inlines: Vec<OfmInline>) -> (Vec<OfmInline>, Op
 }
 
 fn split_image_alt_dims(alt: &str) -> (String, Option<u32>, Option<u32>) {
-    if let Some((clean, spec)) = alt.rsplit_once('|') {
-        if let Some((w, h)) = parse_image_dimensions(spec.trim()) {
-            return (clean.trim().to_string(), Some(w), h);
-        }
+    if let Some((clean, spec)) = alt.rsplit_once('|')
+        && let Some((w, h)) = parse_image_dimensions(spec.trim())
+    {
+        return (clean.trim().to_string(), Some(w), h);
     }
     (alt.to_string(), None, None)
 }
@@ -1235,6 +1201,33 @@ fn slugify(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comments_cross_formatted_nodes_without_changing_source_spans() {
+        let src = "前%%**隐私** [链接](url) `code`%%后%%另一个%%。\n\n%%跨行\n注释%%\n# 标题\n";
+        let doc = parse_ofm(src, &ParseOptions::default());
+        assert_eq!(doc.blocks.len(), 2);
+        let OfmBlock::Paragraph { content, .. } = &doc.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(OfmInline::plain_text(content), "前后。");
+        assert_eq!(doc.toc[0].span.start, src.find("# 标题").unwrap());
+        assert_eq!(doc.toc[0].span.end, src.len());
+    }
+
+    #[test]
+    fn comments_preserve_code_and_escaped_or_unmatched_markers() {
+        let src = "`%%inline%%` %%**hidden**%% \\%%visible%%\n\n```rust\n%%block%%\n```\n";
+        let doc = parse_ofm(src, &ParseOptions::default());
+        let OfmBlock::Paragraph { content, .. } = &doc.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(OfmInline::plain_text(content), "%%inline%%  %%visible%%");
+        let OfmBlock::CodeBlock { code, .. } = &doc.blocks[1] else {
+            panic!()
+        };
+        assert_eq!(code, "%%block%%\n");
+    }
 
     #[test]
     fn parses_frontmatter_and_core_ofm_constructs() {

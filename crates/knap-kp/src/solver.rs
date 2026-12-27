@@ -271,10 +271,16 @@ fn run_dp(
             // Natural width of content from after node.position up to breakpoint b
             let raw_w = (prefix.w[b] - node.after_w) + pen_w;
             let actual_w = (raw_w - node.leading_trim - hang_credit).max(0.0);
-            let stretch = (prefix.y[b] - node.after_y) + emergency_stretch;
+            let stretch = prefix.y[b] - node.after_y;
             let shrink = prefix.z[b] - node.after_z;
 
-            let ratio = compute_ratio(actual_w, line_width, stretch, shrink, is_forced);
+            let ratio = compute_ratio(
+                actual_w,
+                line_width,
+                stretch + emergency_stretch,
+                shrink,
+                is_forced,
+            );
 
             // Prune active nodes whose lines are already overfull (cannot shrink enough) or after forced break
             let deactivate = ratio < -1.0 || is_forced;
@@ -352,7 +358,18 @@ fn run_dp(
             let total = node.total_demerits + demerits;
             let slot = &mut best_by_class[fitness as usize];
             if slot.is_none_or(|(best_d, _, _, _)| total < best_d) {
-                *slot = Some((total, a_idx, ratio, badness));
+                // Emergency stretch relaxes the search only. Distribute the actual
+                // slack over real glue, subject to the rendering cap below.
+                let render_ratio = if emergency_stretch > 0.0 && ratio > 0.0 {
+                    if stretch > 1e-4 {
+                        (line_width - actual_w) / stretch
+                    } else {
+                        0.0
+                    }
+                } else {
+                    ratio
+                };
+                *slot = Some((total, a_idx, render_ratio, badness));
             }
         }
 
@@ -513,7 +530,9 @@ fn materialize_line(
         *hyphen_count += 1;
     }
 
-    let effective_ratio = if config.align == KpAlign::Justify && !is_last_line {
+    // A short final line stays ragged, but an overfull one still needs the
+    // shrink that made the chosen break feasible.
+    let effective_ratio = if config.align == KpAlign::Justify && (!is_last_line || ratio < 0.0) {
         ratio.clamp(-1.0, 4.0)
     } else {
         0.0
@@ -662,8 +681,10 @@ pub fn solve_greedy(atoms: &[InputAtom], line_width: f32, config: &KpConfig) -> 
 
             match &items[idx] {
                 KpItem::Box { width: bw, .. } => {
-                    if cur_w + bw > width && last_legal_break.is_some() {
-                        break_at = last_legal_break.unwrap();
+                    if cur_w + bw > width
+                        && let Some(prev) = last_legal_break
+                    {
+                        break_at = prev;
                         break;
                     }
                     // Emergency mid-token break if single unbreakable token exceeds line width
@@ -716,6 +737,48 @@ pub fn solve_greedy(atoms: &[InputAtom], line_width: f32, config: &KpConfig) -> 
             hyphen_count: 0,
             max_abs_ratio: 0.0,
         },
+    }
+}
+
+/// Wrap preformatted text at cluster boundaries without discarding spaces
+/// at either edge. Tabs have already been measured by the shaper.
+pub fn solve_preformatted(atoms: &[InputAtom], line_width: f32) -> KpResult {
+    let width = line_width.max(1.0);
+    let mut lines = Vec::new();
+    let mut placements = Vec::new();
+    let mut x = 0.0;
+    let mut finish = |placements: &mut Vec<AtomPlacement>, width, is_last_line| {
+        lines.push(KpLine {
+            placements: std::mem::take(placements),
+            natural_width: width,
+            rendered_width: width,
+            adjustment_ratio: 0.0,
+            badness: 0.0,
+            is_last_line,
+        });
+    };
+    for (atom_idx, atom) in atoms.iter().enumerate() {
+        let hard = matches!(atom.kind, crate::model::AtomKind::HardBreak { .. });
+        if hard || (!placements.is_empty() && x + atom.width > width) {
+            finish(&mut placements, x, hard);
+            x = 0.0;
+        }
+        if !hard {
+            placements.push(AtomPlacement {
+                atom_idx,
+                x,
+                width: atom.width,
+                trailing_hyphen: false,
+            });
+            x += atom.width;
+        }
+    }
+    if !atoms.is_empty() {
+        finish(&mut placements, x, true);
+    }
+    KpResult {
+        lines,
+        metrics: KpMetrics::default(),
     }
 }
 
@@ -829,6 +892,55 @@ mod tests {
             kp.metrics.hyphen_count > 0,
             "Expected Liang hyphenation in narrow column, got 0 hyphens"
         );
+    }
+
+    #[test]
+    fn final_line_can_shrink_but_does_not_expand() {
+        let atoms = make_atoms(&"一二三四五六七八九十".repeat(4), 16.0);
+        for w in 300..=640 {
+            let result = solve_knuth_plass(&atoms, w as f32, &KpConfig::default());
+            for line in result.lines {
+                assert!(line.rendered_width <= w as f32 + 0.01, "width {w}");
+                if line.is_last_line {
+                    assert!(line.adjustment_ratio <= 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn emergency_search_distributes_only_real_glue() {
+        let atoms = make_atoms("abcd efgh ijkl mnop", 16.0);
+        for width in [80.0, 90.0] {
+            let res = solve_knuth_plass(&atoms, width, &KpConfig::default());
+            assert_eq!(res.metrics.pass_used, 3);
+            let first = &res.lines[0];
+            assert!(first.adjustment_ratio <= 4.0);
+            let max_width = first.natural_width + 4.0 * 0.55 * 4.8;
+            assert!((first.rendered_width - width.min(max_width)).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn non_breaking_spaces_bind_words_and_ideographs() {
+        for space in ['\u{a0}', '\u{2007}', '\u{202f}'] {
+            for s in [format!("abc def{space}ghi"), format!("甲乙{space}丙")] {
+                let atoms = make_atoms(&s, 16.0);
+                let sep = s.chars().position(|c| c == space).unwrap();
+                let cfg = KpConfig::default();
+                for result in [
+                    solve_knuth_plass(&atoms, 60.0, &cfg),
+                    solve_greedy(&atoms, 60.0, &cfg),
+                ] {
+                    assert!(
+                        result
+                            .lines
+                            .iter()
+                            .any(|l| l.placements.windows(3).any(|a| a[1].atom_idx == sep))
+                    );
+                }
+            }
+        }
     }
 
     #[test]

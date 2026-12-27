@@ -394,7 +394,7 @@ fn append_block(
             if let Some(l) = lang {
                 tree.add_class(code_el, &format!("language-{l}"));
             }
-            let trimmed = code.trim_end_matches('\n');
+            let trimmed = code.strip_suffix('\n').unwrap_or(code);
             let tokens = highlight_code(lang.as_deref(), trimmed);
             for tok in tokens {
                 if let Some(cls) = tok.css_class {

@@ -379,3 +379,65 @@ $$
         )));
     }
 }
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    fn copy_all(scene: &DocumentScene) -> String {
+        scene.extract_selection(
+            (0., 0.),
+            (
+                scene.display_list.total_width,
+                scene.display_list.total_height,
+            ),
+        )
+    }
+
+    #[test]
+    fn code_preserves_indentation_tabs_blank_lines_and_wrapped_spaces() {
+        let code = "if ready:\n    if active:\n        run()\n\n\tdone()\n    print('some long string here   including spaces')";
+        let engine = PreviewEngine::new();
+        let mut opts = RenderOptions::default();
+        opts.viewport.width = 300.;
+        for mode in [true, false] {
+            opts.use_knuth_plass = mode;
+            let (_, scene) = engine.render_markdown(&format!("```python\n{code}\n```"), &opts);
+            assert_eq!(copy_all(&scene), code);
+            let first_ink = |idx: usize| {
+                scene.selectable_lines[idx]
+                    .chars
+                    .iter()
+                    .find(|c| !c.2.is_whitespace())
+                    .unwrap()
+                    .0
+            };
+            assert!(first_ink(0) < first_ink(1) && first_ink(1) < first_ink(2));
+            assert!((first_ink(1) - first_ink(3)).abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn copy_preserves_clusters_formulas_and_only_source_line_breaks() {
+        let md = "e\u{301}cole 🧑‍💻 和 $E=mc^2$\nInternationalization and extraordinarily comprehensive typographic specifications require sophisticated hyphenation. 中文混排自动换行后复制原文。";
+        let mut opts = RenderOptions::default();
+        opts.viewport.width = 270.;
+        let (_, scene) = PreviewEngine::new().render_markdown(md, &opts);
+        assert!(scene.selectable_lines.len() > 2);
+        assert_eq!(copy_all(&scene), md);
+        let first = &scene.selectable_lines[0];
+        let y = (first.y0 + first.y1) * 0.5;
+        assert_eq!(
+            scene.extract_selection((265., y), (0., y + 1.)),
+            md.lines().next().unwrap()
+        );
+        assert_eq!(scene.selection_rects((265., y), (0., y + 1.)).len(), 1);
+    }
+
+    #[test]
+    fn html_keeps_mixed_content_in_order_and_skips_hidden_spans() {
+        let md = "<div>开始<b>加粗</b><p>中<span style=\"display:none\">隐藏</span>段</p>结束</div>\n\n前 <span style=\"display:none\">隐藏</span>后";
+        let (_, scene) = PreviewEngine::new().render_markdown(md, &RenderOptions::default());
+        assert_eq!(copy_all(&scene), "开始加粗\n中段\n结束\n前 后");
+    }
+}

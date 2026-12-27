@@ -17,6 +17,8 @@ pub enum CharClass {
     Inseparable,
     /// Latin letters, digits, Greek, Cyrillic.
     WesternWord,
+    /// Visible spaces that bind the adjacent characters together.
+    NonBreakingSpace,
     /// ASCII / Unicode whitespace.
     Space,
     /// Other symbols / Western punctuation.
@@ -25,7 +27,8 @@ pub enum CharClass {
 
 pub fn classify_char(ch: char) -> CharClass {
     match ch {
-        ' ' | '\t' | '\u{00A0}' | '\u{2000}'..='\u{200A}' | '\u{3000}' => CharClass::Space,
+        '\u{00A0}' | '\u{2007}' | '\u{202F}' => CharClass::NonBreakingSpace,
+        ' ' | '\t' | '\u{2000}'..='\u{200A}' | '\u{3000}' => CharClass::Space,
         '（' | '【' | '《' | '「' | '『' | '〈' | '〔' | '〝' | '‘' | '“' | '［' | '｛' => {
             CharClass::OpenPunct
         }

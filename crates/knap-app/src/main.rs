@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,7 @@ use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, Modifiers, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
@@ -336,6 +336,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         nav_forward: Vec::new(),
         proxy,
         _watcher: watcher,
+        reload_at: None,
         engine,
         doc,
         opts,
@@ -404,29 +405,56 @@ fn print_bench(
 }
 
 fn start_file_watcher(
-    md_path: &PathBuf,
+    md_path: &Path,
     css_paths: &[PathBuf],
     proxy: EventLoopProxy<AppEvent>,
 ) -> Option<RecommendedWatcher> {
-    let last_fire = std::sync::Mutex::new(Instant::now() - Duration::from_secs(1));
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-        if let Ok(ev) = res {
-            if ev.kind.is_modify() || ev.kind.is_create() {
-                let mut guard = last_fire.lock().unwrap();
-                if guard.elapsed() >= Duration::from_millis(60) {
-                    *guard = Instant::now();
-                    let _ = proxy.send_event(AppEvent::FileReload);
-                }
-            }
-        }
+    watch_files(md_path, css_paths, move || {
+        let _ = proxy.send_event(AppEvent::FileReload);
     })
-    .ok()?;
+    .map_err(|err| eprintln!("warning: failed to start file watcher: {err}"))
+    .ok()
+}
 
-    let _ = watcher.watch(md_path, RecursiveMode::NonRecursive);
-    for p in css_paths {
-        let _ = watcher.watch(p, RecursiveMode::NonRecursive);
+fn watch_files(
+    md_path: &Path,
+    css_paths: &[PathBuf],
+    on_change: impl Fn() + Send + 'static,
+) -> notify::Result<RecommendedWatcher> {
+    // Watch directories, since atomic saves replace the inode being watched.
+    let mut files = HashSet::new();
+    for path in std::iter::once(md_path).chain(css_paths.iter().map(PathBuf::as_path)) {
+        let absolute = std::path::absolute(path)?;
+        if let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) {
+            files.insert(
+                parent
+                    .canonicalize()
+                    .unwrap_or_else(|_| parent.to_owned())
+                    .join(name),
+            );
+        }
+        if let Ok(target) = path.canonicalize() {
+            files.insert(target);
+        }
     }
-    Some(watcher)
+    let dirs: HashSet<_> = files
+        .iter()
+        .filter_map(|p| p.parent().map(Path::to_owned))
+        .collect();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+        if let Ok(event) = res
+            && (event.kind.is_modify() || event.kind.is_create() || event.kind.is_remove())
+            && event.paths.iter().any(|path| files.contains(path))
+        {
+            on_change();
+        }
+    })?;
+    for dir in dirs {
+        if let Err(err) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
+            eprintln!("warning: failed to watch {}: {err}", dir.display());
+        }
+    }
+    Ok(watcher)
 }
 
 #[derive(Debug, Clone)]
@@ -444,6 +472,7 @@ struct PreviewApp {
     nav_forward: Vec<NavEntry>,
     proxy: EventLoopProxy<AppEvent>,
     _watcher: Option<RecommendedWatcher>,
+    reload_at: Option<Instant>,
     engine: PreviewEngine,
     doc: OfmDocument,
     opts: RenderOptions,
@@ -603,6 +632,7 @@ impl PreviewApp {
             return;
         };
 
+        self.reload_at = None;
         self.file_path = target_path;
         self.doc = expanded;
         self.opts.collapsed_callouts.clear();
@@ -950,8 +980,24 @@ impl ApplicationHandler<AppEvent> for PreviewApp {
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
-            AppEvent::FileReload => self.reload_from_disk(),
+            AppEvent::FileReload => {
+                self.reload_at = Some(Instant::now() + Duration::from_millis(60));
+            }
         }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Debounce on the trailing edge so a burst ending in a rename or
+        // a final write never leaves the preview on an intermediate file.
+        if let Some(deadline) = self.reload_at {
+            if Instant::now() < deadline {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                return;
+            }
+            self.reload_at = None;
+            self.reload_from_disk();
+        }
+        event_loop.set_control_flow(ControlFlow::Wait);
     }
 
     fn window_event(
@@ -1041,6 +1087,10 @@ impl ApplicationHandler<AppEvent> for PreviewApp {
                         }
                     }
                     Key::Character("q") if !ctrl => event_loop.exit(),
+                    Key::Character("r") if !ctrl => {
+                        self.reload_at = None;
+                        self.reload_from_disk();
+                    }
                     Key::Character("c") | Key::Character("C") if ctrl => {
                         self.copy_selection_to_clipboard();
                     }
@@ -1109,5 +1159,39 @@ impl ApplicationHandler<AppEvent> for PreviewApp {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::{fs, sync::mpsc};
+
+    #[test]
+    fn watches_repeated_atomic_saves_and_ignores_siblings() {
+        let dir = std::env::temp_dir().join(format!("knap-watch-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let note = dir.join("note.md");
+        let css = dir.join("note.css");
+        let tmp = dir.join("editor.tmp");
+        fs::write(&note, "original").unwrap();
+        fs::write(&css, "").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let watcher = watch_files(&note, std::slice::from_ref(&css), move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        fs::write(&tmp, "unrelated").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        for target in [&note, &note, &css, &css] {
+            fs::write(&tmp, "replacement").unwrap();
+            fs::rename(&tmp, target).unwrap();
+            rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            while rx.recv_timeout(Duration::from_millis(80)).is_ok() {}
+        }
+        fs::write(&note, "direct").unwrap();
+        rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        drop(watcher);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

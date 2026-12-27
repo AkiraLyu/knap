@@ -31,7 +31,6 @@ impl InlineContext {
 }
 
 /// Expand Obsidian-specific inline syntax inside plain text runs:
-/// - `%%hidden comments%%`
 /// - `![[embed|alias]]` and `[[wikilink|alias]]`
 /// - `==highlight==`
 /// - `^[inline footnote]`
@@ -94,17 +93,7 @@ fn parse_ofm_text(text: &str, ctx: &mut InlineContext, out: &mut Vec<OfmInline>)
             }
         }
 
-        // 2. Obsidian inline comments %%...%%
-        if bytes[i] == b'%' && i + 1 < len && bytes[i + 1] == b'%' {
-            if let Some(rel_end) = text[i + 2..].find("%%") {
-                push_text(out, &text[plain_start..i]);
-                i = i + 2 + rel_end + 2;
-                plain_start = i;
-                continue;
-            }
-        }
-
-        // 3. Embed ![[...]] or Wikilink [[...]]
+        // 2. Embed ![[...]] or Wikilink [[...]]
         if (bytes[i] == b'!' && i + 2 < len && bytes[i + 1] == b'[' && bytes[i + 2] == b'[')
             || (bytes[i] == b'[' && i + 1 < len && bytes[i + 1] == b'[')
         {
@@ -122,50 +111,54 @@ fn parse_ofm_text(text: &str, ctx: &mut InlineContext, out: &mut Vec<OfmInline>)
             }
         }
 
-        // 4. Highlight ==...==
-        if bytes[i] == b'=' && i + 1 < len && bytes[i + 1] == b'=' {
-            if let Some(rel_end) = text[i + 2..].find("==") {
-                let inner = &text[i + 2..i + 2 + rel_end];
-                if !inner.is_empty() && !inner.starts_with(' ') && !inner.ends_with(' ') {
-                    push_text(out, &text[plain_start..i]);
-                    let mut sub = Vec::new();
-                    parse_ofm_text(inner, ctx, &mut sub);
-                    out.push(OfmInline::Highlight(sub));
-                    i = i + 2 + rel_end + 2;
-                    plain_start = i;
-                    continue;
-                }
+        // 3. Highlight ==...==
+        if bytes[i] == b'='
+            && i + 1 < len
+            && bytes[i + 1] == b'='
+            && let Some(rel_end) = text[i + 2..].find("==")
+        {
+            let inner = &text[i + 2..i + 2 + rel_end];
+            if !inner.is_empty() && !inner.starts_with(' ') && !inner.ends_with(' ') {
+                push_text(out, &text[plain_start..i]);
+                let mut sub = Vec::new();
+                parse_ofm_text(inner, ctx, &mut sub);
+                out.push(OfmInline::Highlight(sub));
+                i = i + 2 + rel_end + 2;
+                plain_start = i;
+                continue;
             }
         }
 
-        // 5. Inline footnote ^[content]
-        if bytes[i] == b'^' && i + 1 < len && bytes[i + 1] == b'[' {
-            if let Some(end_idx) = find_matching_bracket(text, i + 1) {
-                let inner = &text[i + 2..end_idx];
-                if !inner.is_empty() {
-                    push_text(out, &text[plain_start..i]);
-                    let label = format!("__inline_{}", ctx.inline_footnotes.len() + 1);
-                    let number = ctx.assign_number(&label);
-                    let mut sub = Vec::new();
-                    parse_ofm_text(inner, ctx, &mut sub);
-                    ctx.inline_footnotes.push(FootnoteDef {
-                        label: label.clone(),
-                        number,
-                        blocks: vec![OfmBlock::Paragraph {
-                            content: sub,
-                            block_id: None,
-                            span: 0..0,
-                        }],
-                    });
-                    out.push(OfmInline::FootnoteRef { label, number });
-                    i = end_idx + 1;
-                    plain_start = i;
-                    continue;
-                }
+        // 4. Inline footnote ^[content]
+        if bytes[i] == b'^'
+            && i + 1 < len
+            && bytes[i + 1] == b'['
+            && let Some(end_idx) = find_matching_bracket(text, i + 1)
+        {
+            let inner = &text[i + 2..end_idx];
+            if !inner.is_empty() {
+                push_text(out, &text[plain_start..i]);
+                let label = format!("__inline_{}", ctx.inline_footnotes.len() + 1);
+                let number = ctx.assign_number(&label);
+                let mut sub = Vec::new();
+                parse_ofm_text(inner, ctx, &mut sub);
+                ctx.inline_footnotes.push(FootnoteDef {
+                    label: label.clone(),
+                    number,
+                    blocks: vec![OfmBlock::Paragraph {
+                        content: sub,
+                        block_id: None,
+                        span: 0..0,
+                    }],
+                });
+                out.push(OfmInline::FootnoteRef { label, number });
+                i = end_idx + 1;
+                plain_start = i;
+                continue;
             }
         }
 
-        // 6. Obsidian tag #nested/tag (preceded by start or whitespace/punctuation)
+        // 5. Obsidian tag #nested/tag (preceded by start or whitespace/punctuation)
         if bytes[i] == b'#' {
             let valid_boundary = i == 0
                 || text[..i].chars().next_back().is_some_and(|c| {

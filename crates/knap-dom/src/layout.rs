@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use knap_kp::{AtomKind, InputAtom, KpAlign, solve_greedy, solve_knuth_plass};
+use knap_kp::{AtomKind, InputAtom, KpAlign, solve_greedy, solve_knuth_plass, solve_preformatted};
 use knap_math::{MacroEnv, render_math_svg};
 use markup5ever::local_name;
 use parley::{
@@ -64,6 +64,18 @@ struct InlineSpanSpec {
     no_hyphenate: bool,
 }
 
+fn solve_inline(cache: &mut InlineBlockCache, width: f32, use_kp: bool) {
+    let result = if cache.preserve_newlines {
+        solve_preformatted(&cache.atoms, width)
+    } else if use_kp {
+        solve_knuth_plass(&cache.atoms, width, &cache.kp_config)
+    } else {
+        solve_greedy(&cache.atoms, width, &cache.kp_config)
+    };
+    cache.solved_width = width;
+    cache.solved_result = Some(result);
+}
+
 /// Prepare layout tree structure and shape all inline roots via `Parley 0.14`,
 /// then execute `Taffy 0.17` box layout with `knap-kp` Knuth-Plass leaf line breaking.
 pub fn compute_document_layout(
@@ -87,13 +99,7 @@ pub fn compute_document_layout(
             .collect();
         if caches.len() >= 8 {
             caches.into_par_iter().for_each(|cache| {
-                let res = if use_knuth_plass && !cache.preserve_newlines {
-                    solve_knuth_plass(&cache.atoms, col_w, &cache.kp_config)
-                } else {
-                    solve_greedy(&cache.atoms, col_w, &cache.kp_config)
-                };
-                cache.solved_width = col_w;
-                cache.solved_result = Some(res);
+                solve_inline(cache, col_w, use_knuth_plass);
             });
         }
     }
@@ -155,48 +161,54 @@ fn classify_layout_tree(tree: &mut DomTree, id: NodeId) {
         return;
     }
 
-    let children = tree.nodes[id.0].children.clone();
-    let mut has_inline_content = false;
-    let mut has_block_child = false;
-
-    for &cid in &children {
-        match &tree.nodes[cid.0].data {
-            NodeData::Text(t) => {
-                if !t.is_empty() {
-                    has_inline_content = true;
-                }
-            }
-            NodeData::Element(_) => {
-                if is_display_none(tree, cid) {
-                    continue;
-                }
-                let inline = tree.nodes[cid.0]
-                    .primary_style()
-                    .is_some_and(|s| is_inline_display(&s));
-                if inline {
-                    has_inline_content = true;
-                } else {
-                    has_block_child = true;
-                }
-            }
-            NodeData::Document => {}
+    // A mixed container needs an anonymous block for each contiguous
+    // inline run. Only the layout tree changes, preserving CSS selectors.
+    let mut inline = Vec::new();
+    let mut blocks = Vec::new();
+    for cid in tree.nodes[id.0].children.clone() {
+        let child = &tree.nodes[cid.0];
+        if is_display_none(tree, cid) {
+            continue;
+        }
+        if child.is_text() || child.primary_style().is_some_and(|s| is_inline_display(&s)) {
+            inline.push(cid);
+        } else if child.is_element() {
+            flush_inline_run(tree, id, &mut inline, &mut blocks);
+            classify_layout_tree(tree, cid);
+            blocks.push(cid);
         }
     }
-
-    if has_inline_content && !has_block_child {
-        tree.nodes[id.0].is_inline_root = true;
-        tree.nodes[id.0].layout_children.clear();
-    } else {
-        tree.nodes[id.0].is_inline_root = false;
-        let mut layout_children = Vec::new();
-        for cid in children {
-            if tree.nodes[cid.0].is_element() && !is_display_none(tree, cid) {
-                classify_layout_tree(tree, cid);
-                layout_children.push(cid);
-            }
-        }
-        tree.nodes[id.0].layout_children = layout_children;
+    tree.nodes[id.0].is_inline_root = blocks.is_empty() && !inline.is_empty();
+    if !blocks.is_empty() {
+        flush_inline_run(tree, id, &mut inline, &mut blocks);
     }
+    tree.nodes[id.0].layout_children = blocks;
+}
+
+fn flush_inline_run(
+    tree: &mut DomTree,
+    parent: NodeId,
+    run: &mut Vec<NodeId>,
+    blocks: &mut Vec<NodeId>,
+) {
+    if run.is_empty() {
+        return;
+    }
+    let children = std::mem::take(run);
+    if children
+        .iter()
+        .all(|id| matches!(&tree.nodes[id.0].data, NodeData::Text(t) if t.trim().is_empty()))
+    {
+        return;
+    }
+    // This node has no CSS box of its own. Its text inherits the parent's
+    // computed style without duplicating the parent's margins or borders.
+    let id = tree.alloc_element("div");
+    let node = &mut tree.nodes[id.0];
+    node.parent = Some(parent);
+    node.children = children;
+    node.is_inline_root = true;
+    blocks.push(id);
 }
 
 fn predict_primary_column_width(tree: &DomTree, viewport_width: f32) -> Option<f32> {
@@ -249,7 +261,11 @@ fn shape_all_inline_roots(
     let mut hyphen_cache: HashMap<HyphenCacheKey, Option<HyphenGlyphMeta>> = HashMap::new();
 
     for root_id in inline_roots {
-        let Some(root_style) = tree.nodes[root_id.0].primary_style() else {
+        let root = &tree.nodes[root_id.0];
+        let Some(root_style) = root
+            .primary_style()
+            .or_else(|| root.parent.and_then(|p| tree.nodes[p.0].primary_style()))
+        else {
             continue;
         };
         let preserve_newlines = tree.nodes[root_id.0]
@@ -340,6 +356,9 @@ fn collect_inline_text_and_spans(
             }
         }
         NodeData::Element(el) => {
+            if is_display_none(tree, node_id) {
+                return;
+            }
             if el.name.local == local_name!("br") {
                 let start = out_text.len();
                 out_text.push('\n');
@@ -366,6 +385,7 @@ fn collect_inline_text_and_spans(
                     inline_svgs.insert(
                         start,
                         InlineSvgAtom {
+                            latex: latex.clone(),
                             tree: msvg.tree,
                             width: msvg.width_px,
                             height: msvg.height_px,
@@ -408,7 +428,7 @@ fn collect_inline_text_and_spans(
                     &cur_style,
                     cur_link,
                     preserve_ws,
-                    is_root && cid == node_id,
+                    is_root && tree.nodes[cid.0].is_text(),
                     child_shift,
                     child_no_hyph,
                     macros,
@@ -436,7 +456,16 @@ fn shape_inline_block(
     let root_font_size = root_style.get_font().font_size.computed_size().px();
     let mut root_line_height = resolve_line_height(root_style, root_font_size);
 
-    let mut builder = layout_cx.ranged_builder(font_ctx, &text, 1.0, false);
+    // Measure tabs using a space in the same font. Both occupy one UTF-8
+    // byte, so cluster ranges still index the original text for copying.
+    let tab_text;
+    let shape_text = if preserve_newlines && text.contains('\t') {
+        tab_text = text.replace('\t', " ");
+        &tab_text
+    } else {
+        &text
+    };
+    let mut builder = layout_cx.ranged_builder(font_ctx, shape_text, 1.0, false);
     push_stylo_font_defaults(
         &mut builder,
         root_style,
@@ -486,7 +515,7 @@ fn shape_inline_block(
         }
     }
 
-    let mut layout = builder.build(&text);
+    let mut layout = builder.build(shape_text);
     // Shape runs once on an unconstrained infinite line
     layout.break_all_lines(None);
 
@@ -497,6 +526,7 @@ fn shape_inline_block(
     // Extract shaped clusters across all lines — iterate `line.runs()` so each Run is visited EXACTLY ONCE!
     let line_count = layout.len();
     for (line_idx, line) in layout.lines().enumerate() {
+        let mut column = 0;
         for run in line.runs() {
             let font = run.font().clone();
             let font_size = run.font_size();
@@ -512,7 +542,9 @@ fn shape_inline_block(
             for cluster in run.clusters() {
                 let range = cluster.text_range();
                 let ch = text[range.clone()].chars().next().unwrap_or(' ');
-                let advance = cluster.advance();
+                let columns = if ch == '\t' { 4 - column % 4 } else { 1 };
+                column += columns;
+                let advance = cluster.advance() * columns as f32;
                 let brush = cluster.style().brush;
 
                 let mut first_glyph: Option<ShapedGlyph> = None;
@@ -1135,13 +1167,7 @@ fn measure_inline_node(
     };
 
     if (cache.solved_width - max_width).abs() > 0.25 || cache.solved_result.is_none() {
-        let result = if use_knuth_plass && !cache.preserve_newlines {
-            solve_knuth_plass(&cache.atoms, max_width, &cache.kp_config)
-        } else {
-            solve_greedy(&cache.atoms, max_width, &cache.kp_config)
-        };
-        cache.solved_width = max_width;
-        cache.solved_result = Some(result);
+        solve_inline(cache, max_width, use_knuth_plass);
     }
 
     let res = cache.solved_result.as_ref().unwrap();
