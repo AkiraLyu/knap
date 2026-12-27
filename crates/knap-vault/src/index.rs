@@ -317,14 +317,11 @@ fn pick_shortest<'a>(
     from_file: Option<&Path>,
 ) -> Option<&'a VaultEntry> {
     let from_dir = from_file.and_then(Path::parent);
-    indices
-        .iter()
-        .map(|&i| &entries[i])
-        .min_by_key(|e| {
-            let same_dir_bonus = usize::from(from_dir != e.abs_path.parent());
-            let depth = e.rel_path.matches('/').count();
-            (same_dir_bonus, depth, e.rel_path.len())
-        })
+    indices.iter().map(|&i| &entries[i]).min_by_key(|e| {
+        let same_dir_bonus = usize::from(from_dir != e.abs_path.parent());
+        let depth = e.rel_path.matches('/').count();
+        (same_dir_bonus, depth, e.rel_path.len())
+    })
 }
 
 fn is_indexed_extension(path: &Path) -> bool {
@@ -381,7 +378,13 @@ fn extract_markdown_metadata(
 
     let mut link_set: HashSet<String> = HashSet::new();
     let mut links: Vec<String> = Vec::new();
-    collect_inline_tags_and_links(&doc.blocks, &mut tag_set, &mut tags, &mut link_set, &mut links);
+    collect_inline_tags_and_links(
+        &doc.blocks,
+        &mut tag_set,
+        &mut tags,
+        &mut link_set,
+        &mut links,
+    );
 
     let mut properties = HashMap::new();
     for (k, v) in doc.frontmatter.properties {

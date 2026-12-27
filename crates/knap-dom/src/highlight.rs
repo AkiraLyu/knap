@@ -93,7 +93,11 @@ fn find_syntax<'a>(ss: &'a SyntaxSet, raw: &str) -> Option<&'a SyntaxReference> 
         .or_else(|| ss.find_syntax_by_name(raw))
 }
 
-fn push_token<'a>(out: &mut Vec<HighlightToken<'a>>, text: &'a str, css_class: Option<&'static str>) {
+fn push_token<'a>(
+    out: &mut Vec<HighlightToken<'a>>,
+    text: &'a str,
+    css_class: Option<&'static str>,
+) {
     if text.is_empty() {
         return;
     }
@@ -126,9 +130,15 @@ fn map_scope(scope: Scope) -> Option<&'static str> {
         Some("hl-macro")
     } else if s.starts_with("keyword.operator") {
         Some("hl-operator")
-    } else if s.starts_with("keyword") || s.starts_with("storage.type") || s.starts_with("storage.modifier") {
+    } else if s.starts_with("keyword")
+        || s.starts_with("storage.type")
+        || s.starts_with("storage.modifier")
+    {
         Some("hl-keyword")
-    } else if s.starts_with("entity.name.function") || s.starts_with("support.function") || s.starts_with("variable.function") {
+    } else if s.starts_with("entity.name.function")
+        || s.starts_with("support.function")
+        || s.starts_with("variable.function")
+    {
         Some("hl-function")
     } else if s.starts_with("entity.name.type")
         || s.starts_with("entity.name.struct")
@@ -156,12 +166,29 @@ mod tests {
 
     #[test]
     fn highlights_rust_into_semantic_css_classes() {
-        let code = "pub fn main() {\n    // hello\n    let x: usize = 42;\n    println!(\"ok\");\n}\n";
+        let code =
+            "pub fn main() {\n    // hello\n    let x: usize = 42;\n    println!(\"ok\");\n}\n";
         let tokens = highlight_code(Some("rust"), code);
-        assert!(tokens.iter().any(|t| t.css_class == Some("hl-keyword") && t.text.contains("fn")));
-        assert!(tokens.iter().any(|t| t.css_class == Some("hl-comment") && t.text.contains("hello")));
-        assert!(tokens.iter().any(|t| t.css_class == Some("hl-number") && t.text == "42"));
-        assert!(tokens.iter().any(|t| t.css_class == Some("hl-string") && t.text.contains("ok")));
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.css_class == Some("hl-keyword") && t.text.contains("fn"))
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.css_class == Some("hl-comment") && t.text.contains("hello"))
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.css_class == Some("hl-number") && t.text == "42")
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.css_class == Some("hl-string") && t.text.contains("ok"))
+        );
         let reconstructed: String = tokens.iter().map(|t| t.text).collect();
         assert_eq!(reconstructed, code);
     }

@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use kurbo::{Point, Rect};
 use knap_ofm::TocEntry;
 use knap_render::{DisplayList, DisplayListBuilder, PositionedGlyph};
+use kurbo::{Point, Rect};
 use peniko::FontData;
 use peniko::color::{AlphaColor, Srgb};
 use style::properties::ComputedValues;
@@ -263,8 +263,18 @@ fn paint_node(
             if let Some(ref rep) = el.replaced {
                 let inner_x = (x + layout.border.left + layout.padding.left) as f64;
                 let inner_y = (y + layout.border.top + layout.padding.top) as f64;
-                let inner_w = (w - layout.border.left - layout.border.right - layout.padding.left - layout.padding.right).max(1.0) as f64;
-                let inner_h = (h - layout.border.top - layout.border.bottom - layout.padding.top - layout.padding.bottom).max(1.0) as f64;
+                let inner_w = (w
+                    - layout.border.left
+                    - layout.border.right
+                    - layout.padding.left
+                    - layout.padding.right)
+                    .max(1.0) as f64;
+                let inner_h = (h
+                    - layout.border.top
+                    - layout.border.bottom
+                    - layout.padding.top
+                    - layout.padding.bottom)
+                    .max(1.0) as f64;
 
                 let iw = rep.intrinsic_w.max(1.0) as f64;
                 let ih = rep.intrinsic_h.max(1.0) as f64;
@@ -287,7 +297,9 @@ fn paint_node(
                 }
 
                 let center = match &rep.kind {
-                    ReplacedKind::Svg { center, .. } | ReplacedKind::Image { center, .. } => *center,
+                    ReplacedKind::Svg { center, .. } | ReplacedKind::Image { center, .. } => {
+                        *center
+                    }
                 };
                 let dx = if center {
                     inner_x + ((inner_w - draw_w) * 0.5).max(0.0)
@@ -318,7 +330,11 @@ fn paint_node(
             let icon_color = text_color_of(style);
             let icon_sz = 15.0;
             let base_y = (y + layout.border.top + layout.padding.top) as f64
-                + ((h - layout.border.top - layout.border.bottom - layout.padding.top - layout.padding.bottom)
+                + ((h
+                    - layout.border.top
+                    - layout.border.bottom
+                    - layout.padding.top
+                    - layout.padding.bottom)
                     .min(24.0) as f64
                     - icon_sz)
                     * 0.5;
@@ -396,22 +412,42 @@ fn paint_borders(
     if border.top > 0.0 {
         let col = computed_color_to_peniko(style, &b.border_top_color);
         let y = rect.y0 + border.top as f64 * 0.5;
-        builder.line(Point::new(rect.x0, y), Point::new(rect.x1, y), border.top as f64, col);
+        builder.line(
+            Point::new(rect.x0, y),
+            Point::new(rect.x1, y),
+            border.top as f64,
+            col,
+        );
     }
     if border.bottom > 0.0 {
         let col = computed_color_to_peniko(style, &b.border_bottom_color);
         let y = rect.y1 - border.bottom as f64 * 0.5;
-        builder.line(Point::new(rect.x0, y), Point::new(rect.x1, y), border.bottom as f64, col);
+        builder.line(
+            Point::new(rect.x0, y),
+            Point::new(rect.x1, y),
+            border.bottom as f64,
+            col,
+        );
     }
     if border.left > 0.0 {
         let col = computed_color_to_peniko(style, &b.border_left_color);
         let x = rect.x0 + border.left as f64 * 0.5;
-        builder.line(Point::new(x, rect.y0), Point::new(x, rect.y1), border.left as f64, col);
+        builder.line(
+            Point::new(x, rect.y0),
+            Point::new(x, rect.y1),
+            border.left as f64,
+            col,
+        );
     }
     if border.right > 0.0 {
         let col = computed_color_to_peniko(style, &b.border_right_color);
         let x = rect.x1 - border.right as f64 * 0.5;
-        builder.line(Point::new(x, rect.y0), Point::new(x, rect.y1), border.right as f64, col);
+        builder.line(
+            Point::new(x, rect.y0),
+            Point::new(x, rect.y1),
+            border.right as f64,
+            col,
+        );
     }
 }
 

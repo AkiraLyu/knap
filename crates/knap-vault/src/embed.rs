@@ -110,8 +110,7 @@ fn expand_blocks(
                     .iter()
                     .any(|i| is_block_embed(i, source_file, vault));
                 if !has_block_embed {
-                    let resolved_inlines =
-                        resolve_inlines(content, source_file, vault, stats);
+                    let resolved_inlines = resolve_inlines(content, source_file, vault, stats);
                     out.push(OfmBlock::Paragraph {
                         content: resolved_inlines,
                         block_id: block_id.clone(),
@@ -167,8 +166,7 @@ fn expand_blocks(
                         pending_inlines.push(item.clone());
                     }
                     if !pending_inlines.is_empty() {
-                        let resolved =
-                            resolve_inlines(&pending_inlines, source_file, vault, stats);
+                        let resolved = resolve_inlines(&pending_inlines, source_file, vault, stats);
                         out.push(OfmBlock::Paragraph {
                             content: resolved,
                             block_id: block_id.clone(),
@@ -706,8 +704,8 @@ fn resolve_inlines(
                         continue;
                     }
                 }
-                let resolved = target.is_empty()
-                    || vault.resolve_target(target, source_file).is_some();
+                let resolved =
+                    target.is_empty() || vault.resolve_target(target, source_file).is_some();
                 if !resolved {
                     stats.unresolved_links += 1;
                 }
@@ -740,21 +738,30 @@ fn resolve_inlines(
                     height: *height,
                 });
             }
-            OfmInline::Emphasis(c) => {
-                out.push(OfmInline::Emphasis(resolve_inlines(c, source_file, vault, stats)))
-            }
-            OfmInline::Strong(c) => {
-                out.push(OfmInline::Strong(resolve_inlines(c, source_file, vault, stats)))
-            }
+            OfmInline::Emphasis(c) => out.push(OfmInline::Emphasis(resolve_inlines(
+                c,
+                source_file,
+                vault,
+                stats,
+            ))),
+            OfmInline::Strong(c) => out.push(OfmInline::Strong(resolve_inlines(
+                c,
+                source_file,
+                vault,
+                stats,
+            ))),
             OfmInline::Strikethrough(c) => out.push(OfmInline::Strikethrough(resolve_inlines(
                 c,
                 source_file,
                 vault,
                 stats,
             ))),
-            OfmInline::Highlight(c) => {
-                out.push(OfmInline::Highlight(resolve_inlines(c, source_file, vault, stats)))
-            }
+            OfmInline::Highlight(c) => out.push(OfmInline::Highlight(resolve_inlines(
+                c,
+                source_file,
+                vault,
+                stats,
+            ))),
             OfmInline::Link {
                 dest,
                 title,
@@ -795,31 +802,45 @@ mod tests {
 
         let vault = VaultIndex::build(dir.clone());
         assert_eq!(vault.len(), 2);
-        assert!(vault.resolve_target("Target", Some(&dir.join("Main.md"))).is_some());
-        assert!(vault.resolve_target("TgtAlias", Some(&dir.join("Main.md"))).is_some());
+        assert!(
+            vault
+                .resolve_target("Target", Some(&dir.join("Main.md")))
+                .is_some()
+        );
+        assert!(
+            vault
+                .resolve_target("TgtAlias", Some(&dir.join("Main.md")))
+                .is_some()
+        );
 
         let main_src = fs::read_to_string(dir.join("Main.md")).unwrap();
         let doc = parse_ofm(&main_src, &ParseOptions::default());
-        let (expanded, stats) =
-            expand_document_embeds(&doc, Some(&dir.join("Main.md")), &vault, &ParseOptions::default());
+        let (expanded, stats) = expand_document_embeds(
+            &doc,
+            Some(&dir.join("Main.md")),
+            &vault,
+            &ParseOptions::default(),
+        );
 
         assert!(stats.note_embeds_expanded >= 2);
-        assert!(stats.cycles_broken >= 1, "circular embed Main -> Target -> Main must be caught");
-        assert!(stats.unresolved_links >= 1, "[[MissingNote]] should be flagged unresolved");
-        assert!(expanded
-            .blocks
-            .iter()
-            .any(|b| matches!(b, OfmBlock::Embed { target, error: None, .. } if target == "Target")));
+        assert!(
+            stats.cycles_broken >= 1,
+            "circular embed Main -> Target -> Main must be caught"
+        );
+        assert!(
+            stats.unresolved_links >= 1,
+            "[[MissingNote]] should be flagged unresolved"
+        );
+        assert!(expanded.blocks.iter().any(
+            |b| matches!(b, OfmBlock::Embed { target, error: None, .. } if target == "Target")
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn evaluates_obsidian_bases_formulas_filters_summaries_and_query_blocks() {
-        let dir = std::env::temp_dir().join(format!(
-            "knap_bases_test_{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("knap_bases_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join(".obsidian")).unwrap();
         fs::create_dir_all(dir.join("tasks")).unwrap();

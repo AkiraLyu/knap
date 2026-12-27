@@ -4,8 +4,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use app_units::Au;
-use markup5ever::{LocalName, LocalNameStaticSet, Namespace, NamespaceStaticSet, local_name};
 use knap_kp::{KpAlign, KpConfig};
+use markup5ever::{LocalName, LocalNameStaticSet, Namespace, NamespaceStaticSet, local_name};
 use parley::FontContext;
 use peniko::color::{AlphaColor, Srgb};
 use selectors::OpaqueElement;
@@ -290,9 +290,7 @@ impl selectors::Element for StyloNode<'_> {
     }
 
     fn has_namespace(&self, ns: &Namespace) -> bool {
-        self.node()
-            .as_element()
-            .is_some_and(|e| e.name.ns == *ns)
+        self.node().as_element().is_some_and(|e| e.name.ns == *ns)
     }
 
     fn is_same_type(&self, other: &Self) -> bool {
@@ -400,11 +398,15 @@ impl selectors::Element for StyloNode<'_> {
 
     fn is_empty(&self) -> bool {
         let tree = self.tree();
-        !self.node().children.iter().any(|&cid| match &tree.nodes[cid.0].data {
-            NodeData::Element(_) => true,
-            NodeData::Text(t) => !t.is_empty(),
-            NodeData::Document => false,
-        })
+        !self
+            .node()
+            .children
+            .iter()
+            .any(|&cid| match &tree.nodes[cid.0].data {
+                NodeData::Element(_) => true,
+                NodeData::Text(t) => !t.is_empty(),
+                NodeData::Document => false,
+            })
     }
 
     fn is_root(&self) -> bool {
@@ -735,11 +737,8 @@ impl FontMetricsProvider for MdFontMetricsProvider {
             let families = &font_styles.font_family.families;
             query.set_families(families.iter().map(query_font_family));
             query.matches_with(|font| {
-                if let Ok(font_ref) =
-                    skrifa::FontRef::from_index(font.blob.data(), font.index)
-                {
-                    let sk_metrics =
-                        font_ref.metrics(Size::new(px), LocationRef::default());
+                if let Ok(font_ref) = skrifa::FontRef::from_index(font.blob.data(), font.index) {
+                    let sk_metrics = font_ref.metrics(Size::new(px), LocationRef::default());
                     metrics.ascent = CSSPixelLength::new(sk_metrics.ascent);
                     if let Some(xh) = sk_metrics.x_height {
                         metrics.x_height = Some(CSSPixelLength::new(xh));
@@ -793,7 +792,12 @@ impl<'a> DomTraversal<StyloNode<'a>> for RecalcStyle<'a> {
         false
     }
 
-    fn process_postorder(&self, _style_context: &mut StyleContext<StyloNode<'a>>, _node: StyloNode<'a>) {}
+    fn process_postorder(
+        &self,
+        _style_context: &mut StyleContext<StyloNode<'a>>,
+        _node: StyloNode<'a>,
+    ) {
+    }
 
     fn shared_context(&self) -> &SharedStyleContext<'a> {
         &self.context
@@ -926,7 +930,12 @@ pub fn query_font_family<'a>(input: &'a SingleFontFamily) -> fontique::QueryFami
 pub fn abs_color_to_peniko(c: AbsoluteColor) -> AlphaColor<Srgb> {
     let srgb = c.into_srgb_legacy();
     let [r, g, b, a] = *srgb.raw_components();
-    AlphaColor::new([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), a.clamp(0.0, 1.0)])
+    AlphaColor::new([
+        r.clamp(0.0, 1.0),
+        g.clamp(0.0, 1.0),
+        b.clamp(0.0, 1.0),
+        a.clamp(0.0, 1.0),
+    ])
 }
 
 pub fn computed_color_to_peniko(

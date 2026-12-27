@@ -919,9 +919,7 @@ impl<'a> AstBuilder<'a> {
                 });
             }
             Event::Html(html) => {
-                if let Some(BlockFrame::HtmlBlock { html: buf, .. }) =
-                    self.block_stack.last_mut()
-                {
+                if let Some(BlockFrame::HtmlBlock { html: buf, .. }) = self.block_stack.last_mut() {
                     buf.push_str(&html);
                 } else {
                     self.push_block(OfmBlock::HtmlBlock {
@@ -1030,10 +1028,7 @@ fn detect_custom_task_marker(raw_item: &str) -> Option<char> {
         rest
     } else {
         // Ordered list item: digits + `. ` or `) `
-        let digits = trimmed
-            .bytes()
-            .take_while(|b| b.is_ascii_digit())
-            .count();
+        let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
         if digits == 0 {
             return None;
         }
@@ -1267,7 +1262,10 @@ tags: [research/typography, rust]
 "#;
         let doc = parse_ofm(md, &ParseOptions::default());
         assert_eq!(doc.frontmatter.title.as_deref(), Some("Obsidian 测试笔记"));
-        assert_eq!(doc.frontmatter.cssclasses, vec!["academic-paper", "wide-table"]);
+        assert_eq!(
+            doc.frontmatter.cssclasses,
+            vec!["academic-paper", "wide-table"]
+        );
         assert_eq!(doc.frontmatter.tags, vec!["research/typography", "rust"]);
         assert!(doc.anchors.contains_key("^intro-para"));
         assert_eq!(doc.toc.len(), 1);
@@ -1294,7 +1292,10 @@ tags: [research/typography, rust]
             OfmInline::Wikilink { target, embed: true, width: Some(320), height: Some(180), .. }
             if target == "配图.png"
         )));
-        assert!(para.iter().any(|i| matches!(i, OfmInline::Tag(t) if t == "嵌套/标签")));
+        assert!(
+            para.iter()
+                .any(|i| matches!(i, OfmInline::Tag(t) if t == "嵌套/标签"))
+        );
         assert!(!OfmInline::plain_text(para).contains("隐藏注释"));
 
         // Verify nested callout
@@ -1340,14 +1341,18 @@ $$
         let doc = parse_ofm(md, &ParseOptions::default());
         assert_eq!(doc.blocks.len(), 2);
         match &doc.blocks[0] {
-            OfmBlock::DisplayMath { latex, block_id, .. } => {
+            OfmBlock::DisplayMath {
+                latex, block_id, ..
+            } => {
                 assert!(latex.contains("d = (l + b)^2"));
                 assert_eq!(block_id.as_deref(), Some("same-line"));
             }
             other => panic!("expected DisplayMath, got {other:?}"),
         }
         match &doc.blocks[1] {
-            OfmBlock::DisplayMath { latex, block_id, .. } => {
+            OfmBlock::DisplayMath {
+                latex, block_id, ..
+            } => {
                 assert!(latex.contains("E = mc^2"));
                 assert_eq!(block_id.as_deref(), Some("next-line"));
             }

@@ -579,11 +579,17 @@ fn compute_summary(kind: &str, vals: &[Value]) -> Option<String> {
             Some(format!("Unique: {}", set.len()))
         }
         "checked" => {
-            let n = vals.iter().filter(|v| matches!(v, Value::Bool(true))).count();
+            let n = vals
+                .iter()
+                .filter(|v| matches!(v, Value::Bool(true)))
+                .count();
             Some(format!("Checked: {n}"))
         }
         "unchecked" => {
-            let n = vals.iter().filter(|v| matches!(v, Value::Bool(false))).count();
+            let n = vals
+                .iter()
+                .filter(|v| matches!(v, Value::Bool(false)))
+                .count();
             Some(format!("Unchecked: {n}"))
         }
         _ => None,
@@ -1045,14 +1051,18 @@ impl<'a> ExprEval<'a> {
             left = match op {
                 Tok::Plus => match (&left, &right) {
                     (Value::Number(a), Value::Number(b)) => Value::Number(a + b),
-                    (Value::Text(_), _) | (_, Value::Text(_)) => {
-                        Value::Text(format!("{}{}", left.to_display_string(), right.to_display_string()))
-                    }
-                    _ => Value::Number(left.as_number().unwrap_or(0.0) + right.as_number().unwrap_or(0.0)),
+                    (Value::Text(_), _) | (_, Value::Text(_)) => Value::Text(format!(
+                        "{}{}",
+                        left.to_display_string(),
+                        right.to_display_string()
+                    )),
+                    _ => Value::Number(
+                        left.as_number().unwrap_or(0.0) + right.as_number().unwrap_or(0.0),
+                    ),
                 },
-                Tok::Minus => {
-                    Value::Number(left.as_number().unwrap_or(0.0) - right.as_number().unwrap_or(0.0))
-                }
+                Tok::Minus => Value::Number(
+                    left.as_number().unwrap_or(0.0) - right.as_number().unwrap_or(0.0),
+                ),
                 _ => left,
             };
         }
@@ -1249,26 +1259,33 @@ impl<'a> ExprEval<'a> {
                         .map(Value::to_display_string)
                         .unwrap_or_default()
                         .to_lowercase();
-                    let ok = self
-                        .entry
-                        .links
-                        .iter()
-                        .any(|l| l.to_lowercase() == want || l.to_lowercase().ends_with(&format!("/{want}")));
+                    let ok = self.entry.links.iter().any(|l| {
+                        l.to_lowercase() == want || l.to_lowercase().ends_with(&format!("/{want}"))
+                    });
                     Value::Bool(ok)
                 }
                 _ => Value::Null,
             },
             Value::Text(s) => match method {
                 "contains" => {
-                    let needle = args.first().map(Value::to_display_string).unwrap_or_default();
+                    let needle = args
+                        .first()
+                        .map(Value::to_display_string)
+                        .unwrap_or_default();
                     Value::Bool(s.to_lowercase().contains(&needle.to_lowercase()))
                 }
                 "startsWith" => {
-                    let p = args.first().map(Value::to_display_string).unwrap_or_default();
+                    let p = args
+                        .first()
+                        .map(Value::to_display_string)
+                        .unwrap_or_default();
                     Value::Bool(s.to_lowercase().starts_with(&p.to_lowercase()))
                 }
                 "endsWith" => {
-                    let p = args.first().map(Value::to_display_string).unwrap_or_default();
+                    let p = args
+                        .first()
+                        .map(Value::to_display_string)
+                        .unwrap_or_default();
                     Value::Bool(s.to_lowercase().ends_with(&p.to_lowercase()))
                 }
                 "lower" => Value::Text(s.to_lowercase()),
@@ -1281,9 +1298,10 @@ impl<'a> ExprEval<'a> {
                     let want = args.first().cloned().unwrap_or(Value::Null);
                     Value::Bool(items.iter().any(|x| values_equal(x, &want)))
                 }
-                "containsAny" => {
-                    Value::Bool(args.iter().any(|a| items.iter().any(|x| values_equal(x, a))))
-                }
+                "containsAny" => Value::Bool(
+                    args.iter()
+                        .any(|a| items.iter().any(|x| values_equal(x, a))),
+                ),
                 "isEmpty" => Value::Bool(items.is_empty()),
                 "join" => {
                     let sep = args

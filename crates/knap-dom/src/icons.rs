@@ -89,10 +89,7 @@ fn build_icon_cache() -> HashMap<&'static str, Arc<usvg::Tree>> {
 
 pub fn callout_icon(kind: &str) -> Option<Arc<usvg::Tree>> {
     let cache = ICON_CACHE.get_or_init(build_icon_cache);
-    cache
-        .get(kind)
-        .or_else(|| cache.get("note"))
-        .cloned()
+    cache.get(kind).or_else(|| cache.get("note")).cloned()
 }
 
 pub fn chevron_icon(collapsed: bool) -> Option<Arc<usvg::Tree>> {

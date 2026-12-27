@@ -168,13 +168,13 @@ fn parse_ofm_text(text: &str, ctx: &mut InlineContext, out: &mut Vec<OfmInline>)
         // 6. Obsidian tag #nested/tag (preceded by start or whitespace/punctuation)
         if bytes[i] == b'#' {
             let valid_boundary = i == 0
-                || text[..i]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| {
-                        c.is_whitespace()
-                            || matches!(c, '(' | '[' | ',' | ';' | ':' | '，' | '、' | '（' | '；' | '：' | '。')
-                    });
+                || text[..i].chars().next_back().is_some_and(|c| {
+                    c.is_whitespace()
+                        || matches!(
+                            c,
+                            '(' | '[' | ',' | ';' | ':' | '，' | '、' | '（' | '；' | '：' | '。'
+                        )
+                });
             if valid_boundary && i + 1 < len {
                 let rest = &text[i + 1..];
                 let tag_len = scan_tag(rest);

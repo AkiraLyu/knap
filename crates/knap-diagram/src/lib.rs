@@ -8,7 +8,9 @@ pub mod pdf;
 
 pub use canvas::{CanvasDocument, load_canvas_file, render_canvas_svg};
 pub use font_resolver::svg_font_resolver;
-pub use pdf::{PdfEmbedSpec, RenderedPdfPage, parse_pdf_subpath, render_pdf_bytes, render_pdf_file};
+pub use pdf::{
+    PdfEmbedSpec, RenderedPdfPage, parse_pdf_subpath, render_pdf_bytes, render_pdf_file,
+};
 
 #[derive(Debug, Clone)]
 pub struct DiagramSvg {
@@ -169,7 +171,9 @@ flowchart LR
             pdf.extend_from_slice(obj.as_bytes());
         }
         let xref_pos = pdf.len();
-        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes());
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes(),
+        );
         for off in offsets {
             pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
         }

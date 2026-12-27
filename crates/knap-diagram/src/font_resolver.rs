@@ -8,7 +8,9 @@ use fontique::{
     QueryFamily, QueryStatus, Script, SourceCache, SourceKind,
 };
 use serde::{Deserialize, Serialize};
-use usvg::{Font, FontData, FontFamily, FontKey, FontResolver, FontStretch, FontStyle as UsvgStyle};
+use usvg::{
+    Font, FontData, FontFamily, FontKey, FontResolver, FontStretch, FontStyle as UsvgStyle,
+};
 
 static FONT_RESOLVER: OnceLock<FontiqueUsvgResolver> = OnceLock::new();
 
@@ -311,20 +313,13 @@ impl FontResolver for FontiqueUsvgResolver {
             st.register_memory_face(candidate.blob.as_ref().to_vec(), candidate.index)
         };
 
-        if used.contains(&key) {
-            None
-        } else {
-            Some(key)
-        }
+        if used.contains(&key) { None } else { Some(key) }
     }
 
     fn load(&self, key: FontKey) -> Option<FontData> {
         let mut st = self.state.lock().ok()?;
         let (bytes, index) = st.load_face_bytes(key)?;
-        Some(FontData {
-            data: bytes,
-            index,
-        })
+        Some(FontData { data: bytes, index })
     }
 }
 
@@ -446,7 +441,11 @@ fn script_for_char(c: char) -> Script {
 fn resolve_cache_path() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
         if !xdg.is_empty() {
-            return Some(PathBuf::from(xdg).join("knap").join("svg_font_cache_v1.json"));
+            return Some(
+                PathBuf::from(xdg)
+                    .join("knap")
+                    .join("svg_font_cache_v1.json"),
+            );
         }
     }
     if let Ok(home) = std::env::var("HOME") {

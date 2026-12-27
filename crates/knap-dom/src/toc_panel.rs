@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
-use kurbo::{Point, Rect};
 use knap_render::{DisplayList, DisplayListBuilder, PositionedGlyph};
+use kurbo::{Point, Rect};
 use parley::{FontContext, FontFamily, FontWeight, LayoutContext, StyleProperty};
 use peniko::color::{AlphaColor, Srgb};
 

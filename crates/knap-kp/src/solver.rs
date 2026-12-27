@@ -69,7 +69,15 @@ pub fn solve_knuth_plass(atoms: &[InputAtom], line_width: f32, config: &KpConfig
 
     // Pass 1: Strict pretolerance without hyphenation (fastest, cleanest typography)
     let items_no_hyph = build_kp_items(atoms, config, false);
-    if let Some(res) = run_dp(atoms, &items_no_hyph, width, config, config.pretolerance, 0.0, 1) {
+    if let Some(res) = run_dp(
+        atoms,
+        &items_no_hyph,
+        width,
+        config,
+        config.pretolerance,
+        0.0,
+        1,
+    ) {
         return res;
     }
 
@@ -450,13 +458,7 @@ fn run_dp(
     })
 }
 
-fn compute_ratio(
-    actual_w: f32,
-    target_w: f32,
-    stretch: f32,
-    shrink: f32,
-    is_forced: bool,
-) -> f32 {
+fn compute_ratio(actual_w: f32, target_w: f32, stretch: f32, shrink: f32, is_forced: bool) -> f32 {
     let diff = target_w - actual_w;
     if diff.abs() < 1e-4 {
         0.0
@@ -522,7 +524,11 @@ fn materialize_line(
     while last_vis > first_vis {
         match items[last_vis - 1] {
             KpItem::Glue {
-                kind: GlueKind::WordSpace | GlueKind::Finishing | GlueKind::CjkInterChar | GlueKind::CjkLatinAutospace,
+                kind:
+                    GlueKind::WordSpace
+                    | GlueKind::Finishing
+                    | GlueKind::CjkInterChar
+                    | GlueKind::CjkLatinAutospace,
                 ..
             } => last_vis -= 1,
             KpItem::Penalty { .. } => last_vis -= 1,
@@ -667,7 +673,9 @@ pub fn solve_greedy(atoms: &[InputAtom], line_width: f32, config: &KpConfig) -> 
                     }
                     cur_w += bw;
                 }
-                KpItem::Glue { width: gw, kind, .. } if *kind != GlueKind::Finishing => {
+                KpItem::Glue {
+                    width: gw, kind, ..
+                } if *kind != GlueKind::Finishing => {
                     cur_w += gw;
                 }
                 _ => {}

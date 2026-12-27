@@ -26,7 +26,11 @@ pub struct PdfEmbedSpec {
 }
 
 /// Parse Obsidian PDF embed subpath syntax (`page=2`, `page=1-3`, `page=2&height=480`, `height=500`).
-pub fn parse_pdf_subpath(subpath: Option<&str>, total_pages: usize, default_all: bool) -> PdfEmbedSpec {
+pub fn parse_pdf_subpath(
+    subpath: Option<&str>,
+    total_pages: usize,
+    default_all: bool,
+) -> PdfEmbedSpec {
     let max_p = total_pages.max(1);
     let mut start = 1usize;
     let mut end = if default_all { max_p.min(12) } else { 1usize };
@@ -35,7 +39,10 @@ pub fn parse_pdf_subpath(subpath: Option<&str>, total_pages: usize, default_all:
     if let Some(sp) = subpath {
         let cleaned = sp.trim().trim_start_matches('#');
         for part in cleaned.split('&') {
-            if let Some(val) = part.strip_prefix("page=").or_else(|| part.strip_prefix("p=")) {
+            if let Some(val) = part
+                .strip_prefix("page=")
+                .or_else(|| part.strip_prefix("p="))
+            {
                 if let Some((a, b)) = val.split_once('-') {
                     if let (Ok(s), Ok(e)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>()) {
                         start = s.clamp(1, max_p);
@@ -69,8 +76,8 @@ pub fn render_pdf_file(
     dpi_scale: f32,
     default_all: bool,
 ) -> Result<(Vec<RenderedPdfPage>, PdfEmbedSpec), String> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| format!("read pdf error ({}): {e}", path.display()))?;
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("read pdf error ({}): {e}", path.display()))?;
     render_pdf_bytes(&bytes, subpath, dpi_scale, default_all)
 }
 
@@ -80,8 +87,7 @@ pub fn render_pdf_bytes(
     dpi_scale: f32,
     default_all: bool,
 ) -> Result<(Vec<RenderedPdfPage>, PdfEmbedSpec), String> {
-    let pdf = Pdf::new(Arc::new(bytes.to_vec()))
-        .map_err(|e| format!("pdf parse error: {e:?}"))?;
+    let pdf = Pdf::new(Arc::new(bytes.to_vec())).map_err(|e| format!("pdf parse error: {e:?}"))?;
     let pages = pdf.pages();
     let total_pages = pages.len();
     if total_pages == 0 {
@@ -104,9 +110,7 @@ pub fn render_pdf_bytes(
 
         // Clamp rasterization scale so massive pages stay memory-safe while standard A4/Letter stays crisp 2x
         let max_side_px = 2048.0_f32;
-        let clamped_scale = dpi_scale
-            .clamp(1.0, 2.5)
-            .min(max_side_px / pt_w.max(pt_h));
+        let clamped_scale = dpi_scale.clamp(1.0, 2.5).min(max_side_px / pt_w.max(pt_h));
 
         let hayro_pix = hayro::render(
             page,

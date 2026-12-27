@@ -244,7 +244,8 @@ pub fn render_canvas_svg(json: &str, dark_mode: bool) -> Result<DiagramSvg, Stri
     }
 
     // Index nodes by id
-    let node_map: HashMap<&str, &CanvasNode> = doc.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let node_map: HashMap<&str, &CanvasNode> =
+        doc.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
 
     // 1. Groups (sorted largest area first so nested groups sit above outer groups)
     let mut groups: Vec<&CanvasNode> = doc

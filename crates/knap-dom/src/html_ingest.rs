@@ -274,12 +274,24 @@ fn graft_node(
     match &nodes[idx].data {
         HtmlTempData::Document | HtmlTempData::Comment => {}
         HtmlTempData::Text(t) => {
-            if !t.trim().is_empty() || tree.node(parent).as_element().is_some_and(|e| {
-                matches!(
-                    &*e.name.local,
-                    "span" | "p" | "a" | "strong" | "em" | "code" | "kbd" | "summary" | "td" | "th" | "li"
-                )
-            }) {
+            if !t.trim().is_empty()
+                || tree.node(parent).as_element().is_some_and(|e| {
+                    matches!(
+                        &*e.name.local,
+                        "span"
+                            | "p"
+                            | "a"
+                            | "strong"
+                            | "em"
+                            | "code"
+                            | "kbd"
+                            | "summary"
+                            | "td"
+                            | "th"
+                            | "li"
+                    )
+                })
+            {
                 let tid = tree.alloc_text(t.clone());
                 tree.append_child(parent, tid);
             }
@@ -408,9 +420,7 @@ pub fn parse_inline_html_tag(raw: &str) -> InlineHtmlToken {
 
     let self_closing = inner.ends_with('/');
     let body = inner.trim_end_matches('/').trim();
-    let tag_end = body
-        .find(|c: char| c.is_whitespace())
-        .unwrap_or(body.len());
+    let tag_end = body.find(|c: char| c.is_whitespace()).unwrap_or(body.len());
     let tag = body[..tag_end].to_ascii_lowercase();
     if tag.is_empty() || matches!(tag.as_str(), "script" | "style" | "iframe") {
         return InlineHtmlToken::Ignore;

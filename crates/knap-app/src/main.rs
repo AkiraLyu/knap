@@ -219,9 +219,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .extension()
             .and_then(|s| s.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("base"))
-            || std::fs::read_to_string(&cli.file).is_ok_and(|s| {
-                s.contains("[[") || s.contains("```base") || s.contains("```query")
-            });
+            || std::fs::read_to_string(&cli.file)
+                .is_ok_and(|s| s.contains("[[") || s.contains("```base") || s.contains("```query"));
         let parent = detect_vault_root(&cli.file);
         if needs_dir_index {
             VaultIndex::build(parent)
@@ -232,8 +231,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let vault_ms = t_vault0.elapsed().as_secs_f64() * 1000.0;
 
     let t_parse0 = Instant::now();
-    let (doc, embed_stats) =
-        load_any_document(&cli.file, &engine, &vault, cli.strict_line_breaks)?;
+    let (doc, embed_stats) = load_any_document(&cli.file, &engine, &vault, cli.strict_line_breaks)?;
     let parse_ms = t_parse0.elapsed().as_secs_f64() * 1000.0;
 
     let zoom = cli.zoom.clamp(0.6, 2.5);
@@ -590,7 +588,12 @@ impl PreviewApp {
         self.relayout();
     }
 
-    fn open_note(&mut self, target_path: PathBuf, anchor: Option<&str>, restore_scroll: Option<f32>) {
+    fn open_note(
+        &mut self,
+        target_path: PathBuf,
+        anchor: Option<&str>,
+        restore_scroll: Option<f32>,
+    ) {
         let Ok((expanded, _)) = load_any_document(
             &target_path,
             &self.engine,
@@ -611,9 +614,7 @@ impl PreviewApp {
         if let Some(y) = restore_scroll {
             self.scroll_y = y;
         } else if let Some(anch) = anchor {
-            self.scroll_y = self
-                .find_anchor_y(anch)
-                .unwrap_or(0.0);
+            self.scroll_y = self.find_anchor_y(anch).unwrap_or(0.0);
         } else {
             self.scroll_y = 0.0;
         }
@@ -702,7 +703,8 @@ impl PreviewApp {
         let Some(surface) = self.surface.as_mut() else {
             return;
         };
-        let (Some(nw), Some(nh)) = (NonZeroU32::new(phys.width), NonZeroU32::new(phys.height)) else {
+        let (Some(nw), Some(nh)) = (NonZeroU32::new(phys.width), NonZeroU32::new(phys.height))
+        else {
             return;
         };
         let _ = surface.resize(nw, nh);
@@ -714,7 +716,10 @@ impl PreviewApp {
         } else {
             0
         };
-        let doc_px = phys.width.saturating_sub(sidebar_px as u32).min(u16::MAX as u32) as u16;
+        let doc_px = phys
+            .width
+            .saturating_sub(sidebar_px as u32)
+            .min(u16::MAX as u32) as u16;
         let height_px = phys.height.min(u16::MAX as u32) as u16;
         let fb_stride = phys.width as usize;
 

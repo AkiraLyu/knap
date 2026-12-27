@@ -7,13 +7,16 @@ use peniko::color::{AlphaColor, Srgb};
 use usvg::tiny_skia_path::PathSegment;
 use vello_cpu::color::PremulRgba8;
 use vello_cpu::peniko::{Extend, ImageSampler};
-use vello_cpu::{Glyph, Image, ImageSource, Level, Pixmap, RenderContext, RenderSettings, Resources};
+use vello_cpu::{
+    Glyph, Image, ImageSource, Level, Pixmap, RenderContext, RenderSettings, Resources,
+};
 
 use crate::display_list::{DisplayCommand, DisplayList};
 
 /// Decode a local raster image (PNG, JPEG, WebP, GIF) into a premultiplied `vello_cpu::Pixmap`.
 pub fn decode_image_to_pixmap(path: &Path) -> Result<(Arc<Pixmap>, u32, u32), String> {
-    let img = image::open(path).map_err(|e| format!("image decode error ({}): {e}", path.display()))?;
+    let img =
+        image::open(path).map_err(|e| format!("image decode error ({}): {e}", path.display()))?;
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     if w == 0 || h == 0 || w > u16::MAX as u32 || h > u16::MAX as u32 {
@@ -225,7 +228,11 @@ fn usvg_path_to_bez(path: &usvg::tiny_skia_path::Path) -> BezPath {
     bez
 }
 
-fn usvg_paint_color(paint: &usvg::Paint, opacity: f32, tint: Option<AlphaColor<Srgb>>) -> Option<AlphaColor<Srgb>> {
+fn usvg_paint_color(
+    paint: &usvg::Paint,
+    opacity: f32,
+    tint: Option<AlphaColor<Srgb>>,
+) -> Option<AlphaColor<Srgb>> {
     if let Some(t) = tint {
         let mut comps = t.components;
         comps[3] *= opacity.clamp(0.0, 1.0);
@@ -286,13 +293,17 @@ fn render_usvg_group(
                 ctx.set_transform(local_xform);
 
                 if let Some(fill) = p.fill() {
-                    if let Some(col) = usvg_paint_color(fill.paint(), opacity * fill.opacity().get(), tint) {
+                    if let Some(col) =
+                        usvg_paint_color(fill.paint(), opacity * fill.opacity().get(), tint)
+                    {
                         ctx.set_paint(col);
                         ctx.fill_path(&bez);
                     }
                 }
                 if let Some(stroke) = p.stroke() {
-                    if let Some(col) = usvg_paint_color(stroke.paint(), opacity * stroke.opacity().get(), tint) {
+                    if let Some(col) =
+                        usvg_paint_color(stroke.paint(), opacity * stroke.opacity().get(), tint)
+                    {
                         let mut st = Stroke::new(stroke.width().get() as f64);
                         st.start_cap = match stroke.linecap() {
                             usvg::LineCap::Butt => Cap::Butt,
@@ -352,8 +363,22 @@ pub fn composite_with_sidebar_to_png(
     path: &Path,
 ) -> std::io::Result<()> {
     let mut resources = Resources::new();
-    let side_pm = render_region_to_pixmap(sidebar, sidebar_width_px, height_px, 0.0, scale, &mut resources);
-    let doc_pm = render_region_to_pixmap(doc, doc_width_px, height_px, y_offset_logical, scale, &mut resources);
+    let side_pm = render_region_to_pixmap(
+        sidebar,
+        sidebar_width_px,
+        height_px,
+        0.0,
+        scale,
+        &mut resources,
+    );
+    let doc_pm = render_region_to_pixmap(
+        doc,
+        doc_width_px,
+        height_px,
+        y_offset_logical,
+        scale,
+        &mut resources,
+    );
 
     let total_w = sidebar_width_px.saturating_add(doc_width_px);
     let mut combined = Pixmap::new(total_w, height_px);
@@ -462,7 +487,8 @@ impl TileCache {
         if self.tiles.len() > self.max_tiles {
             let keep_lo = first_tile.saturating_sub(3);
             let keep_hi = last_tile + 3;
-            self.tiles.retain(|&tid, _| tid >= keep_lo && tid <= keep_hi);
+            self.tiles
+                .retain(|&tid, _| tid >= keep_lo && tid <= keep_hi);
         }
 
         let r_stride = region_width_px as usize;
@@ -493,8 +519,10 @@ impl TileCache {
             let scale_f64 = scale as f64;
             let scroll_f64 = scroll_y_logical as f64;
             for ov in overlays {
-                let rx0 = ((ov.rect.x0 * scale_f64).floor() as isize).clamp(0, r_stride as isize) as usize;
-                let rx1 = ((ov.rect.x1 * scale_f64).ceil() as isize).clamp(0, r_stride as isize) as usize;
+                let rx0 = ((ov.rect.x0 * scale_f64).floor() as isize).clamp(0, r_stride as isize)
+                    as usize;
+                let rx1 =
+                    ((ov.rect.x1 * scale_f64).ceil() as isize).clamp(0, r_stride as isize) as usize;
                 let ry0 = (((ov.rect.y0 - scroll_f64) * scale_f64).floor() as isize)
                     .clamp(0, height_px as isize) as usize;
                 let ry1 = (((ov.rect.y1 - scroll_f64) * scale_f64).ceil() as isize)

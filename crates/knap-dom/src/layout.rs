@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use markup5ever::local_name;
 use knap_kp::{AtomKind, InputAtom, KpAlign, solve_greedy, solve_knuth_plass};
 use knap_math::{MacroEnv, render_math_svg};
+use markup5ever::local_name;
 use parley::{
     FontContext, FontFamily, FontStyle as ParleyFontStyle, FontWeight as ParleyFontWeight,
     LayoutContext, StyleProperty,
@@ -208,15 +208,23 @@ fn predict_primary_column_width(tree: &DomTree, viewport_width: f32) -> Option<f
     let style = article.primary_style()?;
     let pos = style.get_position();
     let max_w = match pos.max_width {
-        style::values::generics::length::GenericMaxSize::LengthPercentage(ref lp) => lp
-            .0
-            .resolve(style::values::computed::CSSPixelLength::new(viewport_width))
-            .px(),
+        style::values::generics::length::GenericMaxSize::LengthPercentage(ref lp) => {
+            lp.0.resolve(style::values::computed::CSSPixelLength::new(viewport_width))
+                .px()
+        }
         _ => viewport_width,
     };
     let pad = style.get_padding();
-    let pl = pad.padding_left.0.resolve(style::values::computed::CSSPixelLength::new(viewport_width)).px();
-    let pr = pad.padding_right.0.resolve(style::values::computed::CSSPixelLength::new(viewport_width)).px();
+    let pl = pad
+        .padding_left
+        .0
+        .resolve(style::values::computed::CSSPixelLength::new(viewport_width))
+        .px();
+    let pr = pad
+        .padding_right
+        .0
+        .resolve(style::values::computed::CSSPixelLength::new(viewport_width))
+        .px();
     let outer = viewport_width.min(max_w);
     let inner = (outer - pl - pr).max(1.0);
     Some(inner)
@@ -429,15 +437,19 @@ fn shape_inline_block(
     let mut root_line_height = resolve_line_height(root_style, root_font_size);
 
     let mut builder = layout_cx.ranged_builder(font_ctx, &text, 1.0, false);
-    push_stylo_font_defaults(&mut builder, root_style, TextBrush {
-        color: text_color_of(root_style),
-        background: None,
-        underline: has_underline(root_style),
-        strikethrough: has_strikethrough(root_style),
-        baseline_shift: 0.0,
-        no_hyphenate: preserve_newlines,
-        span_id: 0,
-    });
+    push_stylo_font_defaults(
+        &mut builder,
+        root_style,
+        TextBrush {
+            color: text_color_of(root_style),
+            background: None,
+            underline: has_underline(root_style),
+            strikethrough: has_strikethrough(root_style),
+            baseline_shift: 0.0,
+            no_hyphenate: preserve_newlines,
+            span_id: 0,
+        },
+    );
 
     for (span_idx, span) in spans.iter().enumerate() {
         let s = &span.style;
@@ -463,14 +475,14 @@ fn shape_inline_block(
             StyleProperty::FontWeight(ParleyFontWeight::new(s.get_font().font_weight.value())),
             r.clone(),
         );
-        builder.push(
-            StyleProperty::FontStyle(stylo_font_style(s)),
-            r.clone(),
-        );
+        builder.push(StyleProperty::FontStyle(stylo_font_style(s)), r.clone());
         builder.push(StyleProperty::Brush(brush), r.clone());
         let fam_list = stylo_font_family_stack(s);
         if !fam_list.is_empty() {
-            builder.push(StyleProperty::FontFamily(FontFamily::from(fam_list.as_str())), r);
+            builder.push(
+                StyleProperty::FontFamily(FontFamily::from(fam_list.as_str())),
+                r,
+            );
         }
     }
 
@@ -541,14 +553,7 @@ fn shape_inline_block(
                         )
                     } else {
                         (
-                            InputAtom::glyph_ex(
-                                ' ',
-                                advance,
-                                font_size,
-                                true,
-                                range.clone(),
-                                idx,
-                            ),
+                            InputAtom::glyph_ex(' ', advance, font_size, true, range.clone(), idx),
                             None,
                             None,
                             None,
@@ -583,9 +588,7 @@ fn shape_inline_block(
                     )
                 };
 
-                let link_dest = spans
-                    .get(brush.span_id)
-                    .and_then(|sp| sp.link_dest.clone());
+                let link_dest = spans.get(brush.span_id).and_then(|sp| sp.link_dest.clone());
 
                 atoms.push(atom);
                 atom_meta.push(AtomRenderMeta {
@@ -612,7 +615,10 @@ fn shape_inline_block(
         // Preserve hard line breaks created by `\n`
         if line_idx + 1 < line_count {
             let idx = atoms.len();
-            if !matches!(atoms.last().map(|a| &a.kind), Some(AtomKind::HardBreak { .. })) {
+            if !matches!(
+                atoms.last().map(|a| &a.kind),
+                Some(AtomKind::HardBreak { .. })
+            ) {
                 atoms.push(InputAtom {
                     width: 0.0,
                     kind: AtomKind::HardBreak {
@@ -728,7 +734,9 @@ fn push_stylo_font_defaults(
     builder.push_default(StyleProperty::Brush(brush));
     let fam_stack = stylo_font_family_stack(s);
     if !fam_stack.is_empty() {
-        builder.push_default(StyleProperty::FontFamily(FontFamily::from(fam_stack.as_str())));
+        builder.push_default(StyleProperty::FontFamily(FontFamily::from(
+            fam_stack.as_str(),
+        )));
     }
 }
 
@@ -797,7 +805,10 @@ struct TaffyDocument<'a> {
 }
 
 impl TaffyDocument<'_> {
-    fn style_for(&self, id: taffy::NodeId) -> TaffyStyloStyle<style::servo_arc::Arc<ComputedValues>> {
+    fn style_for(
+        &self,
+        id: taffy::NodeId,
+    ) -> TaffyStyloStyle<style::servo_arc::Arc<ComputedValues>> {
         let style = self.tree.nodes[usize::from(id)]
             .primary_style()
             .unwrap_or_else(|| {
@@ -943,9 +954,7 @@ impl taffy::CacheTree for TaffyDocument<'_> {
         node_id: taffy::NodeId,
         input: &taffy::LayoutInput,
     ) -> Option<taffy::LayoutOutput> {
-        self.tree.nodes[usize::from(node_id)]
-            .taffy_cache
-            .get(input)
+        self.tree.nodes[usize::from(node_id)].taffy_cache.get(input)
     }
 
     fn cache_store(
@@ -1100,11 +1109,7 @@ fn measure_inline_node(
         (AvailableSpace::Definite(w), _) => w.max(1.0),
         (_, Some(w)) => w.max(1.0),
         (AvailableSpace::MinContent, None) => {
-            let max_atom = cache
-                .atoms
-                .iter()
-                .map(|a| a.width)
-                .fold(0.0f32, f32::max);
+            let max_atom = cache.atoms.iter().map(|a| a.width).fold(0.0f32, f32::max);
             max_atom.max(24.0)
         }
         (AvailableSpace::MaxContent, None) => {

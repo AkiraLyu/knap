@@ -72,11 +72,8 @@ impl PreviewEngine {
     pub fn render_document(&self, doc: &OfmDocument, opts: &RenderOptions) -> DocumentScene {
         let t0 = Instant::now();
 
-        let (mut tree, mut macros) = ofm_to_dom::build_dom_from_ofm(
-            doc,
-            opts.viewport.dark_mode,
-            &opts.collapsed_callouts,
-        );
+        let (mut tree, mut macros) =
+            ofm_to_dom::build_dom_from_ofm(doc, opts.viewport.dark_mode, &opts.collapsed_callouts);
         let t_dom = t0.elapsed();
 
         stylo_glue::resolve_document_styles(
@@ -132,7 +129,11 @@ impl PreviewEngine {
         )
     }
 
-    pub fn render_markdown(&self, markdown: &str, opts: &RenderOptions) -> (OfmDocument, DocumentScene) {
+    pub fn render_markdown(
+        &self,
+        markdown: &str,
+        opts: &RenderOptions,
+    ) -> (OfmDocument, DocumentScene) {
         let doc = self.parse_document(markdown, opts.strict_line_breaks);
         let scene = self.render_document(&doc, opts);
         (doc, scene)
@@ -185,14 +186,16 @@ pub fn answer() -> usize {
         opts.collapsed_callouts.insert(0);
         let scene_callout_open = engine.render_document(&doc, &opts);
         assert!(
-            scene_callout_open.display_list.total_height > scene_collapsed.display_list.total_height
+            scene_callout_open.display_list.total_height
+                > scene_collapsed.display_list.total_height
         );
 
         // Also expand HTML <details> #1 and verify height grows further
         opts.collapsed_callouts.insert(1);
         let scene_both_open = engine.render_document(&doc, &opts);
         assert!(
-            scene_both_open.display_list.total_height > scene_callout_open.display_list.total_height
+            scene_both_open.display_list.total_height
+                > scene_callout_open.display_list.total_height
         );
 
         // Verify selection text extraction works on first selectable line
@@ -291,7 +294,10 @@ $$
                 if (rect.width() - 120.0).abs() < 1.0 && (rect.height() - 60.0).abs() < 1.0
             )
         });
-        assert!(has_image, "expected 120x60 DisplayCommand::Image in display list");
+        assert!(
+            has_image,
+            "expected 120x60 DisplayCommand::Image in display list"
+        );
     }
 
     #[test]

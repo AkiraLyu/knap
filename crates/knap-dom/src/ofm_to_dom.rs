@@ -24,7 +24,14 @@ pub fn build_dom_from_ofm(
     // defined in any paragraph are available to both inline and display equations (matching MathJax).
     collect_document_math_macros(&doc.blocks, &mut macros);
     let body_id = tree.body_id;
-    tree.add_class(body_id, if dark_mode { "theme-dark" } else { "theme-light" });
+    tree.add_class(
+        body_id,
+        if dark_mode {
+            "theme-dark"
+        } else {
+            "theme-light"
+        },
+    );
 
     let article = tree.alloc_element("article");
     tree.add_class(article, "markdown-preview-view");
@@ -688,7 +695,13 @@ fn append_base_view(tree: &mut DomTree, parent: NodeId, base: &BaseViewData) {
     tree.append_child(parent, section);
 }
 
-fn append_note_link(tree: &mut DomTree, parent: NodeId, note_path: &str, label: &str, extra_cls: Option<&str>) {
+fn append_note_link(
+    tree: &mut DomTree,
+    parent: NodeId,
+    note_path: &str,
+    label: &str,
+    extra_cls: Option<&str>,
+) {
     let a = tree.alloc_element("a");
     tree.add_class(a, "internal-link");
     if let Some(cls) = extra_cls {
@@ -745,7 +758,8 @@ fn append_base_table(tree: &mut DomTree, parent: NodeId, base: &BaseViewData) {
                     };
                     append_note_link(tree, td, &row.note_path, display, None);
                 } else {
-                    let t = tree.alloc_text(if val.is_empty() { "—" } else { val.as_str() }.to_string());
+                    let t = tree
+                        .alloc_text(if val.is_empty() { "—" } else { val.as_str() }.to_string());
                     tree.append_child(td, t);
                 }
                 tree.append_child(tr, td);
@@ -825,7 +839,10 @@ fn append_single_base_card(
     tree.append_child(card, title_p);
 
     for (ci, col) in base.columns.iter().enumerate() {
-        if matches!(col.key.as_str(), "file.name" | "file.basename" | "file.title") {
+        if matches!(
+            col.key.as_str(),
+            "file.name" | "file.basename" | "file.title"
+        ) {
             continue;
         }
         let val = row.cells.get(ci).map(String::as_str).unwrap_or("");
@@ -879,7 +896,10 @@ fn append_base_list(tree: &mut DomTree, parent: NodeId, base: &BaseViewData) {
 
             let mut extras = Vec::new();
             for (ci, col) in base.columns.iter().enumerate() {
-                if matches!(col.key.as_str(), "file.name" | "file.basename" | "file.title") {
+                if matches!(
+                    col.key.as_str(),
+                    "file.name" | "file.basename" | "file.title"
+                ) {
                     continue;
                 }
                 if let Some(v) = row.cells.get(ci) {
@@ -1079,9 +1099,7 @@ fn append_inlines(tree: &mut DomTree, root_parent: NodeId, inlines: &[OfmInline]
                 tree.append_child(el, t);
                 tree.append_child(cur_parent, el);
             }
-            OfmInline::Link {
-                dest, children, ..
-            } => {
+            OfmInline::Link { dest, children, .. } => {
                 let a = tree.alloc_element("a");
                 tree.set_attr(a, "href", dest.as_str());
                 if let Some(el) = tree.node_mut(a).as_element_mut() {
@@ -1107,7 +1125,14 @@ fn append_inlines(tree: &mut DomTree, root_parent: NodeId, inlines: &[OfmInline]
                 ..
             } => {
                 let a = tree.alloc_element("a");
-                tree.add_class(a, if *embed { "internal-embed" } else { "internal-link" });
+                tree.add_class(
+                    a,
+                    if *embed {
+                        "internal-embed"
+                    } else {
+                        "internal-link"
+                    },
+                );
                 if !*resolved {
                     tree.add_class(a, "is-unresolved");
                 }

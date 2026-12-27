@@ -103,7 +103,13 @@ pub struct InputAtom {
 }
 
 impl InputAtom {
-    pub fn glyph(ch: char, width: f32, em_size: f32, text_range: Range<usize>, cluster_idx: usize) -> Self {
+    pub fn glyph(
+        ch: char,
+        width: f32,
+        em_size: f32,
+        text_range: Range<usize>,
+        cluster_idx: usize,
+    ) -> Self {
         Self::glyph_ex(ch, width, em_size, false, text_range, cluster_idx)
     }
 
@@ -255,7 +261,10 @@ pub fn build_kp_items(atoms: &[InputAtom], config: &KpConfig, allow_hyphens: boo
                 // Look ahead to next atom to insert inter-atom glue/penalties
                 if i + 1 < n {
                     let next = &atoms[i + 1];
-                    if matches!(next.kind, AtomKind::Space { .. } | AtomKind::HardBreak { .. }) {
+                    if matches!(
+                        next.kind,
+                        AtomKind::Space { .. } | AtomKind::HardBreak { .. }
+                    ) {
                         continue;
                     }
                     let next_class = next.class();
@@ -410,7 +419,13 @@ pub fn build_kp_items(atoms: &[InputAtom], config: &KpConfig, allow_hyphens: boo
                 });
                 if i + 1 < n {
                     let next = &atoms[i + 1];
-                    if matches!(next.kind, AtomKind::GlyphCluster { class: CharClass::Ideograph, .. }) {
+                    if matches!(
+                        next.kind,
+                        AtomKind::GlyphCluster {
+                            class: CharClass::Ideograph,
+                            ..
+                        }
+                    ) {
                         let em = (*em_size).max(next.em_size());
                         let (w, st, sh) = if config.cjk_autospace {
                             (em * 0.22, em * 0.14, em * 0.08)
@@ -461,12 +476,22 @@ fn mark_latin_hyphen_points(atoms: &[InputAtom], hyphen_breaks: &mut [bool]) {
     let mut word_indices = Vec::new();
 
     while i < n {
-        if let AtomKind::GlyphCluster { ch, no_hyphenate: false, .. } = atoms[i].kind {
+        if let AtomKind::GlyphCluster {
+            ch,
+            no_hyphenate: false,
+            ..
+        } = atoms[i].kind
+        {
             if ch.is_ascii_alphabetic() {
                 word.clear();
                 word_indices.clear();
                 while i < n {
-                    if let AtomKind::GlyphCluster { ch: c, no_hyphenate: false, .. } = atoms[i].kind {
+                    if let AtomKind::GlyphCluster {
+                        ch: c,
+                        no_hyphenate: false,
+                        ..
+                    } = atoms[i].kind
+                    {
                         if c.is_ascii_alphabetic() {
                             word.push(c);
                             word_indices.push(i);

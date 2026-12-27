@@ -3,8 +3,8 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use markup5ever::{LocalName, QualName, ns};
 use knap_kp::{InputAtom, KpConfig, KpResult};
+use markup5ever::{LocalName, QualName, ns};
 use peniko::FontData;
 use peniko::color::{AlphaColor, Srgb};
 use selectors::matching::ElementSelectorFlags;
@@ -117,7 +117,13 @@ impl ElementData {
         }
     }
 
-    pub fn set_attr(&mut self, name: &str, value: impl Into<String>, guard: &SharedRwLock, url_data: &UrlExtraData) {
+    pub fn set_attr(
+        &mut self,
+        name: &str,
+        value: impl Into<String>,
+        guard: &SharedRwLock,
+        url_data: &UrlExtraData,
+    ) {
         let val = value.into();
         if name == "id" {
             self.id = if val.is_empty() {
@@ -126,10 +132,7 @@ impl ElementData {
                 Some(style::Atom::from(val.as_str()))
             };
         } else if name == "class" {
-            self.classes = val
-                .split_whitespace()
-                .map(style::Atom::from)
-                .collect();
+            self.classes = val.split_whitespace().map(style::Atom::from).collect();
         } else if name == "style" {
             let block = style::properties::parse_style_attribute(
                 &val,
@@ -352,7 +355,9 @@ impl DomTree {
         let el = ElementData::new(tag);
         let id = self.alloc_node(NodeData::Element(el));
         if tag == "a" {
-            self.nodes[id.0].element_state.insert(ElementState::UNVISITED);
+            self.nodes[id.0]
+                .element_state
+                .insert(ElementState::UNVISITED);
         }
         id
     }

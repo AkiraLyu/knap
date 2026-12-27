@@ -2,7 +2,9 @@ pub mod macros;
 
 use std::sync::{Arc, OnceLock};
 
-use latex_rust::{Color, Dim, MathFont, MathStyle, SvgOptions, layout, parse, render_svg_with_metrics};
+use latex_rust::{
+    Color, Dim, MathFont, MathStyle, SvgOptions, layout, parse, render_svg_with_metrics,
+};
 
 pub use macros::MacroEnv;
 
@@ -95,7 +97,8 @@ mod tests {
         assert!(inline.width_px > 10.0 && inline.height_px > 8.0);
         assert!(inline.baseline_px > 0.0 && inline.baseline_px <= inline.height_px);
 
-        let macro_expr = r"\newcommand{\norm}[1]{\left\|#1\right\|}\norm{x}_2 = \sqrt{\sum_{i=1}^n x_i^2}";
+        let macro_expr =
+            r"\newcommand{\norm}[1]{\left\|#1\right\|}\norm{x}_2 = \sqrt{\sum_{i=1}^n x_i^2}";
         let display = render_math_svg(macro_expr, true, 18.0, &mut macros).expect("display math");
         assert!(display.width_px > 40.0 && display.height_px > 20.0);
     }
