@@ -5,6 +5,7 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
+use knap_i18n::Locale;
 
 #[derive(Debug, Clone)]
 pub struct RenderedPdfPage {
@@ -76,9 +77,18 @@ pub fn render_pdf_file(
     dpi_scale: f32,
     default_all: bool,
 ) -> Result<(Vec<RenderedPdfPage>, PdfEmbedSpec), String> {
-    let bytes =
-        std::fs::read(path).map_err(|e| format!("read pdf error ({}): {e}", path.display()))?;
-    render_pdf_bytes(&bytes, subpath, dpi_scale, default_all)
+    render_pdf_file_with_locale(path, subpath, dpi_scale, default_all, Locale::default())
+}
+
+pub fn render_pdf_file_with_locale(
+    path: &Path,
+    subpath: Option<&str>,
+    dpi_scale: f32,
+    default_all: bool,
+    locale: Locale,
+) -> Result<(Vec<RenderedPdfPage>, PdfEmbedSpec), String> {
+    let bytes = std::fs::read(path).map_err(|e| locale.file_error(locale.read_pdf(), path, e))?;
+    render_pdf_bytes_with_locale(&bytes, subpath, dpi_scale, default_all, locale)
 }
 
 pub fn render_pdf_bytes(
@@ -87,11 +97,22 @@ pub fn render_pdf_bytes(
     dpi_scale: f32,
     default_all: bool,
 ) -> Result<(Vec<RenderedPdfPage>, PdfEmbedSpec), String> {
-    let pdf = Pdf::new(Arc::new(bytes.to_vec())).map_err(|e| format!("pdf parse error: {e:?}"))?;
+    render_pdf_bytes_with_locale(bytes, subpath, dpi_scale, default_all, Locale::default())
+}
+
+pub fn render_pdf_bytes_with_locale(
+    bytes: &[u8],
+    subpath: Option<&str>,
+    dpi_scale: f32,
+    default_all: bool,
+    locale: Locale,
+) -> Result<(Vec<RenderedPdfPage>, PdfEmbedSpec), String> {
+    let pdf = Pdf::new(Arc::new(bytes.to_vec()))
+        .map_err(|e| locale.field(locale.parse_pdf(), format_args!("{e:?}")))?;
     let pages = pdf.pages();
     let total_pages = pages.len();
     if total_pages == 0 {
-        return Err("PDF contains 0 pages".to_string());
+        return Err(locale.empty_pdf().to_string());
     }
 
     let spec = parse_pdf_subpath(subpath, total_pages, default_all);

@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
+use knap_i18n::Locale;
 use serde::Deserialize;
 
 use crate::DiagramSvg;
@@ -172,26 +173,45 @@ fn resolve_canvas_color(spec: Option<&str>, dark: bool) -> Option<(String, Strin
 }
 
 pub fn load_canvas_file(path: &Path, dark_mode: bool) -> Result<DiagramSvg, String> {
+    load_canvas_file_with_locale(path, dark_mode, Locale::default())
+}
+
+pub fn load_canvas_file_with_locale(
+    path: &Path,
+    dark_mode: bool,
+    locale: Locale,
+) -> Result<DiagramSvg, String> {
     let json = std::fs::read_to_string(path)
-        .map_err(|e| format!("read canvas error ({}): {e}", path.display()))?;
-    render_canvas_svg(&json, dark_mode)
+        .map_err(|e| locale.file_error(locale.read_canvas(), path, e))?;
+    render_canvas_svg_with_locale(&json, dark_mode, locale)
 }
 
 /// Render a JSON Canvas 1.0 document natively into an outlined `usvg::Tree`.
 pub fn render_canvas_svg(json: &str, dark_mode: bool) -> Result<DiagramSvg, String> {
+    render_canvas_svg_with_locale(json, dark_mode, Locale::default())
+}
+
+pub fn render_canvas_svg_with_locale(
+    json: &str,
+    dark_mode: bool,
+    locale: Locale,
+) -> Result<DiagramSvg, String> {
     let doc: CanvasDocument =
-        serde_json::from_str(json).map_err(|e| format!("canvas json parse error: {e}"))?;
+        serde_json::from_str(json).map_err(|e| locale.field(locale.parse_canvas(), e))?;
     let pal = palette(dark_mode);
 
     if doc.nodes.is_empty() {
         let empty = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="360" height="80" viewBox="0 0 360 80">
               <rect x="1" y="1" width="358" height="78" rx="10" fill="{}" stroke="{}" stroke-width="1.5"/>
-              <text x="180" y="45" text-anchor="middle" font-family="Noto Sans CJK SC, sans-serif" font-size="13" fill="{}">Empty JSON Canvas</text>
+              <text x="180" y="45" text-anchor="middle" font-family="Noto Sans CJK SC, sans-serif" font-size="13" fill="{}">{}</text>
             </svg>"##,
-            pal.bg, pal.card_border, pal.muted
+            pal.bg,
+            pal.card_border,
+            pal.muted,
+            locale.empty_canvas()
         );
-        return parse_svg_str(&empty);
+        return parse_svg_str(&empty, locale);
     }
 
     let mut min_x = f64::INFINITY;
@@ -386,8 +406,8 @@ pub fn render_canvas_svg(json: &str, dark_mode: bool) -> Result<DiagramSvg, Stri
 
         match n.node_type.as_str() {
             "file" => {
-                let file_name = n.file.as_deref().unwrap_or("Untitled");
-                let badge = "FILE";
+                let file_name = n.file.as_deref().unwrap_or(locale.untitled());
+                let badge = locale.file_badge();
                 let _ = writeln!(
                     svg,
                     r#"<rect x="{inner_x:.1}" y="{:.1}" width="38" height="16" rx="4" fill="{}" fill-opacity="0.18"/>"#,
@@ -396,7 +416,7 @@ pub fn render_canvas_svg(json: &str, dark_mode: bool) -> Result<DiagramSvg, Stri
                 );
                 let _ = writeln!(
                     svg,
-                    r#"<text x="{:.1}" y="{:.1}" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="700" fill="{}">{badge}</text>"#,
+                    r#"<text x="{:.1}" y="{:.1}" font-family="JetBrains Mono, Noto Sans CJK SC, monospace" font-size="9.5" font-weight="700" fill="{}">{badge}</text>"#,
                     inner_x + 6.0,
                     cursor_y - 1.0,
                     pal.accent
@@ -426,6 +446,7 @@ pub fn render_canvas_svg(json: &str, dark_mode: bool) -> Result<DiagramSvg, Stri
                 }
             }
             "link" => {
+                let badge = locale.link_badge();
                 let url = n.url.as_deref().unwrap_or("");
                 let _ = writeln!(
                     svg,
@@ -435,7 +456,7 @@ pub fn render_canvas_svg(json: &str, dark_mode: bool) -> Result<DiagramSvg, Stri
                 );
                 let _ = writeln!(
                     svg,
-                    r#"<text x="{:.1}" y="{:.1}" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="700" fill="{}">LINK</text>"#,
+                    r#"<text x="{:.1}" y="{:.1}" font-family="JetBrains Mono, Noto Sans CJK SC, monospace" font-size="9.5" font-weight="700" fill="{}">{badge}</text>"#,
                     inner_x + 6.0,
                     cursor_y - 1.0,
                     pal.accent
@@ -514,10 +535,10 @@ pub fn render_canvas_svg(json: &str, dark_mode: bool) -> Result<DiagramSvg, Stri
     }
 
     svg.push_str("</svg>");
-    parse_svg_str(&svg)
+    parse_svg_str(&svg, locale)
 }
 
-fn parse_svg_str(svg: &str) -> Result<DiagramSvg, String> {
+fn parse_svg_str(svg: &str, locale: Locale) -> Result<DiagramSvg, String> {
     let mut usvg_opts = usvg::Options::default();
     usvg_opts.font_family = "Noto Sans CJK SC".to_string();
     usvg_opts.font_size = 13.0;
@@ -526,7 +547,7 @@ fn parse_svg_str(svg: &str) -> Result<DiagramSvg, String> {
         ..Default::default()
     };
     let tree = usvg::Tree::from_str(svg, &usvg_opts, &resolvers)
-        .map_err(|e| format!("canvas usvg parse error: {e}"))?;
+        .map_err(|e| locale.field(locale.render_canvas(), e))?;
     let sz = tree.size();
     Ok(DiagramSvg {
         tree: Arc::new(tree),

@@ -842,7 +842,7 @@ pub fn resolve_document_styles(
     let device = Device::new(
         ComputedValues::initial_values_with_font_override(FontStyles::initial_values()),
         Box::new(MdFontMetricsProvider { font_ctx }),
-        "Submit".into(),
+        tree.locale.submit().into(),
         rand_key,
         media_data,
     );

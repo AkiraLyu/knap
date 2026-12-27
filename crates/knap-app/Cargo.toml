@@ -8,6 +8,7 @@ name = "knap"
 path = "src/main.rs"
 
 [dependencies]
+knap-i18n.workspace = true
 knap-ofm.workspace = true
 knap-kp.workspace = true
 knap-vault.workspace = true

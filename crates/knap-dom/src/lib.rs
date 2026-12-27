@@ -14,7 +14,8 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use knap_ofm::{OfmDocument, ParseOptions, parse_ofm};
+use knap_i18n::Locale;
+use knap_ofm::{OfmDocument, ParseOptions, parse_ofm_with_locale};
 use knap_render::DisplayList;
 use parley::FontContext;
 
@@ -47,6 +48,7 @@ impl Default for RenderOptions {
 /// Top-level native document engine holding persistent font database across renders/resizes.
 pub struct PreviewEngine {
     font_ctx: Arc<Mutex<FontContext>>,
+    locale: Locale,
 }
 
 impl Default for PreviewEngine {
@@ -57,13 +59,22 @@ impl Default for PreviewEngine {
 
 impl PreviewEngine {
     pub fn new() -> Self {
+        Self::with_locale(Locale::default())
+    }
+
+    pub fn with_locale(locale: Locale) -> Self {
         Self {
             font_ctx: Arc::new(Mutex::new(FontContext::new())),
+            locale,
         }
     }
 
+    pub fn locale(&self) -> Locale {
+        self.locale
+    }
+
     pub fn parse_document(&self, markdown: &str, strict_line_breaks: bool) -> OfmDocument {
-        parse_ofm(markdown, &ParseOptions { strict_line_breaks })
+        parse_ofm_with_locale(markdown, &ParseOptions { strict_line_breaks }, self.locale)
     }
 
     /// Execute the complete pre-layout pipeline:
@@ -72,8 +83,12 @@ impl PreviewEngine {
     pub fn render_document(&self, doc: &OfmDocument, opts: &RenderOptions) -> DocumentScene {
         let t0 = Instant::now();
 
-        let (mut tree, mut macros) =
-            ofm_to_dom::build_dom_from_ofm(doc, opts.viewport.dark_mode, &opts.collapsed_callouts);
+        let (mut tree, mut macros) = ofm_to_dom::build_dom_from_ofm_with_locale(
+            doc,
+            opts.viewport.dark_mode,
+            &opts.collapsed_callouts,
+            self.locale,
+        );
         let t_dom = t0.elapsed();
 
         stylo_glue::resolve_document_styles(
@@ -119,13 +134,14 @@ impl PreviewEngine {
         height: f32,
         dark_mode: bool,
     ) -> (DisplayList, Vec<TocHitTarget>) {
-        toc_panel::build_toc_sidebar(
+        toc_panel::build_toc_sidebar_with_locale(
             &self.font_ctx,
             items,
             active_scroll_y,
             width,
             height,
             dark_mode,
+            self.locale,
         )
     }
 
@@ -392,6 +408,45 @@ mod regression_tests {
                 scene.display_list.total_height,
             ),
         )
+    }
+
+    #[test]
+    fn preview_language_only_changes_generated_text() {
+        use knap_ofm::{OfmBlock, QueryBlockData};
+        let md = "# Notes 笔记\n\n> [!warning]\n> Body\n\n> [!hint] Custom 提示\n> Body\n\n<details>Hidden</details>";
+        let render = |engine: &PreviewEngine| {
+            let mut doc = engine.parse_document(md, false);
+            doc.blocks.push(OfmBlock::QueryResults(QueryBlockData {
+                query: "tag:#example".to_string(),
+                matches: Vec::new(),
+                total_matches: 0,
+                span: 0..0,
+            }));
+            let scene = engine.render_document(&doc, &RenderOptions::default());
+            assert_eq!(scene.toc_items[0].title, "Notes 笔记");
+            let text = copy_all(&scene);
+            assert!(
+                text.contains("Custom 提示") && text.contains("tag:#example"),
+                "{text}"
+            );
+            text
+        };
+        let eng = PreviewEngine::new();
+        let english = render(&eng);
+        assert!(
+            english.contains("Warning")
+                && english.contains("Details")
+                && english.contains("0 matches"),
+            "{english}"
+        );
+        let chinese = render(&PreviewEngine::with_locale(Locale::ZhCn));
+        assert!(
+            chinese.contains("警告")
+                && chinese.contains("详细信息")
+                && chinese.contains("0 条匹配结果"),
+            "{chinese}"
+        );
+        assert_eq!(render(&eng), english);
     }
 
     #[test]

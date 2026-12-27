@@ -1,7 +1,10 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use knap_diagram::{load_canvas_file, load_svg_file, render_mermaid_svg, render_pdf_file};
+use knap_diagram::{
+    load_canvas_file_with_locale, load_svg_file, render_mermaid_svg, render_pdf_file_with_locale,
+};
+use knap_i18n::Locale;
 use knap_math::{MacroEnv, render_math_svg};
 use knap_ofm::{
     BaseViewData, BaseViewType, CalloutFold, OfmBlock, OfmDocument, OfmInline, PropertyValue,
@@ -18,7 +21,19 @@ pub fn build_dom_from_ofm(
     dark_mode: bool,
     collapsed_callouts: &HashSet<usize>,
 ) -> (DomTree, MacroEnv) {
-    let mut tree = DomTree::new();
+    build_dom_from_ofm_with_locale(doc, dark_mode, collapsed_callouts, Locale::default())
+}
+
+pub fn build_dom_from_ofm_with_locale(
+    doc: &OfmDocument,
+    dark_mode: bool,
+    collapsed_callouts: &HashSet<usize>,
+    locale: Locale,
+) -> (DomTree, MacroEnv) {
+    let mut tree = DomTree {
+        locale,
+        ..DomTree::new()
+    };
     let mut macros = MacroEnv::new();
     // Pre-scan all math blocks & inline math across the document so `\newcommand` / `\def`
     // defined in any paragraph are available to both inline and display equations (matching MathJax).
@@ -537,12 +552,12 @@ fn append_block(
             tree.add_class(wrap, "canvas-embed");
             let hdr = tree.alloc_element("div");
             tree.add_class(hdr, "embed-meta-header");
-            let label = title.as_deref().unwrap_or("Canvas");
-            let ht = tree.alloc_text(format!("◇ CANVAS · {label}"));
+            let kind = format!("◇ {}", tree.locale.canvas().to_ascii_uppercase());
+            let ht = tree.alloc_text(embed_heading(&kind, title.as_deref()));
             tree.append_child(hdr, ht);
             tree.append_child(wrap, hdr);
 
-            match load_canvas_file(Path::new(path), dark_mode) {
+            match load_canvas_file_with_locale(Path::new(path), dark_mode, tree.locale) {
                 Ok(diag) => {
                     let fig = tree.alloc_element("figure");
                     tree.add_class(fig, "canvas-figure");
@@ -582,19 +597,21 @@ fn append_block(
         } => {
             let wrap = tree.alloc_element("section");
             tree.add_class(wrap, "pdf-embed");
-            let label = title.as_deref().unwrap_or("PDF");
+            let label = embed_heading("▤ PDF", title.as_deref());
 
-            match render_pdf_file(Path::new(path), subpath.as_deref(), 2.0, *all_pages) {
+            match render_pdf_file_with_locale(
+                Path::new(path),
+                subpath.as_deref(),
+                2.0,
+                *all_pages,
+                tree.locale,
+            ) {
                 Ok((pages, spec)) => {
                     let total = pages.first().map_or(0, |p| p.total_pages);
-                    let page_desc = if spec.start_page == spec.end_page {
-                        format!("Page {} / {total}", spec.start_page)
-                    } else {
-                        format!("Pages {}–{} / {total}", spec.start_page, spec.end_page)
-                    };
+                    let page_desc = tree.locale.pdf_pages(spec.start_page, spec.end_page, total);
                     let hdr = tree.alloc_element("div");
                     tree.add_class(hdr, "embed-meta-header");
-                    let ht = tree.alloc_text(format!("▤ PDF · {label} · {page_desc}"));
+                    let ht = tree.alloc_text(format!("{label} · {page_desc}"));
                     tree.append_child(hdr, ht);
                     tree.append_child(wrap, hdr);
 
@@ -620,7 +637,7 @@ fn append_block(
                 Err(err) => {
                     let hdr = tree.alloc_element("div");
                     tree.add_class(hdr, "embed-meta-header");
-                    let ht = tree.alloc_text(format!("▤ PDF · {label}"));
+                    let ht = tree.alloc_text(label);
                     tree.append_child(hdr, ht);
                     tree.append_child(wrap, hdr);
 
@@ -642,6 +659,13 @@ fn append_block(
     }
 }
 
+fn embed_heading(kind: &str, title: Option<&str>) -> String {
+    match title {
+        Some(title) if !title.is_empty() => format!("{kind} · {title}"),
+        _ => kind.to_owned(),
+    }
+}
+
 fn append_base_view(tree: &mut DomTree, parent: NodeId, base: &BaseViewData) {
     let section = tree.alloc_element("section");
     tree.add_class(section, "bases-view");
@@ -658,19 +682,19 @@ fn append_base_view(tree: &mut DomTree, parent: NodeId, base: &BaseViewData) {
     tree.add_class(hdr, "bases-header");
     let title_div = tree.alloc_element("div");
     tree.add_class(title_div, "bases-title");
-    let kind_tag = match base.view_type {
-        BaseViewType::Table => "TABLE",
-        BaseViewType::Cards => "CARDS",
-        BaseViewType::List => "LIST",
-        BaseViewType::Kanban => "KANBAN",
-    };
-    let title_t = tree.alloc_text(format!("▦ {}  ·  {kind_tag}", base.view_name));
+    let kind = base.view_type.label(tree.locale);
+    let mut heading = format!("▦ {}", base.view_name);
+    if !base.view_name.eq_ignore_ascii_case(kind) {
+        heading.push_str("  ·  ");
+        heading.push_str(&kind.to_ascii_uppercase());
+    }
+    let title_t = tree.alloc_text(heading);
     tree.append_child(title_div, title_t);
     tree.append_child(hdr, title_div);
 
     let count_div = tree.alloc_element("div");
     tree.add_class(count_div, "bases-count");
-    let count_t = tree.alloc_text(format!("{} items", base.total_rows));
+    let count_t = tree.alloc_text(tree.locale.item_count(base.total_rows));
     tree.append_child(count_div, count_t);
     tree.append_child(hdr, count_div);
     tree.append_child(section, hdr);
@@ -811,7 +835,7 @@ fn append_base_kanban(tree: &mut DomTree, parent: NodeId, base: &BaseViewData) {
 
         let chdr = tree.alloc_element("div");
         tree.add_class(chdr, "bases-kanban-col-header");
-        let label = group.group_label.as_deref().unwrap_or("Items");
+        let label = group.group_label.as_deref().unwrap_or(tree.locale.items());
         let ht = tree.alloc_text(format!("{label}  ({})", group.rows.len()));
         tree.append_child(chdr, ht);
         tree.append_child(col, chdr);
@@ -929,13 +953,13 @@ fn append_query_results(tree: &mut DomTree, parent: NodeId, q: &QueryBlockData) 
     tree.add_class(hdr, "internal-query-header");
     let left = tree.alloc_element("div");
     tree.add_class(left, "internal-query-title");
-    let lt = tree.alloc_text(format!("⌕ Query: {}", q.query));
+    let lt = tree.alloc_text(tree.locale.query_title(&q.query));
     tree.append_child(left, lt);
     tree.append_child(hdr, left);
 
     let right = tree.alloc_element("div");
     tree.add_class(right, "bases-count");
-    let rt = tree.alloc_text(format!("{} matches", q.total_matches));
+    let rt = tree.alloc_text(tree.locale.match_count(q.total_matches));
     tree.append_child(right, rt);
     tree.append_child(hdr, right);
     tree.append_child(sec, hdr);
@@ -943,7 +967,7 @@ fn append_query_results(tree: &mut DomTree, parent: NodeId, q: &QueryBlockData) 
     if q.matches.is_empty() {
         let empty = tree.alloc_element("div");
         tree.add_class(empty, "internal-query-snippet");
-        let et = tree.alloc_text("No matching notes found in vault.".to_string());
+        let et = tree.alloc_text(tree.locale.no_matches());
         tree.append_child(empty, et);
         tree.append_child(sec, empty);
     } else {
@@ -1112,7 +1136,7 @@ fn append_inlines(tree: &mut DomTree, root_parent: NodeId, inlines: &[OfmInline]
                 let span = tree.alloc_element("span");
                 tree.add_class(span, "image-placeholder");
                 let label = if alt.is_empty() { dest } else { alt };
-                let t = tree.alloc_text(format!("[Image: {label}]"));
+                let t = tree.alloc_text(tree.locale.image_placeholder(label));
                 tree.append_child(span, t);
                 tree.append_child(cur_parent, span);
             }

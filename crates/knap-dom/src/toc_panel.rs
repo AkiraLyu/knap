@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use knap_i18n::Locale;
 use knap_render::{DisplayList, DisplayListBuilder, PositionedGlyph};
 use kurbo::{Point, Rect};
 use parley::{FontContext, FontFamily, FontWeight, LayoutContext, StyleProperty};
@@ -21,6 +22,26 @@ pub fn build_toc_sidebar(
     width: f32,
     height: f32,
     dark_mode: bool,
+) -> (DisplayList, Vec<TocHitTarget>) {
+    build_toc_sidebar_with_locale(
+        font_ctx,
+        items,
+        active_scroll_y,
+        width,
+        height,
+        dark_mode,
+        Locale::default(),
+    )
+}
+
+pub fn build_toc_sidebar_with_locale(
+    font_ctx: &Arc<Mutex<FontContext>>,
+    items: &[TocItem],
+    active_scroll_y: f32,
+    width: f32,
+    height: f32,
+    dark_mode: bool,
+    locale: Locale,
 ) -> (DisplayList, Vec<TocHitTarget>) {
     let (bg, border, heading_col, text_col, active_col, active_bg) = if dark_mode {
         (
@@ -59,7 +80,7 @@ pub fn build_toc_sidebar(
         &mut fctx,
         &mut lcx,
         &mut builder,
-        "OUTLINE",
+        locale.outline(),
         16.0,
         y,
         width - 32.0,

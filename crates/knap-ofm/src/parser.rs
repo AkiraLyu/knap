@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use knap_i18n::Locale;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -18,6 +19,10 @@ pub struct ParseOptions {
 }
 
 pub fn parse_ofm(input: &str, opts: &ParseOptions) -> OfmDocument {
+    parse_ofm_with_locale(input, opts, Locale::default())
+}
+
+pub fn parse_ofm_with_locale(input: &str, opts: &ParseOptions, locale: Locale) -> OfmDocument {
     let (frontmatter, body_offset) = extract_frontmatter(input);
     let body = &input[body_offset..];
     let mut cmark_opts = Options::empty();
@@ -30,7 +35,7 @@ pub fn parse_ofm(input: &str, opts: &ParseOptions) -> OfmDocument {
     let filtered = CommentFilter::new(body, cmark_opts);
     let parser = Parser::new_ext(&filtered.text, cmark_opts).into_offset_iter();
 
-    let mut builder = AstBuilder::new(body, body_offset, opts.strict_line_breaks);
+    let mut builder = AstBuilder::new(body, body_offset, opts.strict_line_breaks, locale);
     for (event, range) in parser {
         builder.handle_event(event, filtered.original_range(range));
     }
@@ -291,6 +296,7 @@ struct AstBuilder<'a> {
     body: &'a str,
     base_offset: usize,
     strict_line_breaks: bool,
+    locale: Locale,
     block_stack: Vec<BlockFrame>,
     inline_stack: Vec<InlineFrame>,
     inline_ctx: InlineContext,
@@ -301,11 +307,12 @@ struct AstBuilder<'a> {
 }
 
 impl<'a> AstBuilder<'a> {
-    fn new(body: &'a str, base_offset: usize, strict_line_breaks: bool) -> Self {
+    fn new(body: &'a str, base_offset: usize, strict_line_breaks: bool, locale: Locale) -> Self {
         Self {
             body,
             base_offset,
             strict_line_breaks,
+            locale,
             block_stack: vec![BlockFrame::Root(Vec::new())],
             inline_stack: Vec::new(),
             inline_ctx: InlineContext::default(),
@@ -656,7 +663,7 @@ impl<'a> AstBuilder<'a> {
                 TagEnd::BlockQuote(_) => {
                     if let Some(BlockFrame::BlockQuote { children, span }) = self.block_stack.pop()
                     {
-                        let block = promote_callout_or_blockquote(children, span);
+                        let block = promote_callout_or_blockquote(children, span, self.locale);
                         self.push_block(block);
                     }
                 }
@@ -1024,9 +1031,13 @@ fn strip_leading_custom_checkbox_text(content: &mut [OfmInline]) {
 }
 
 /// Promote a blockquote whose first paragraph begins with `[!type][+-]? Optional title` into a `Callout`.
-fn promote_callout_or_blockquote(mut children: Vec<OfmBlock>, span: Range<usize>) -> OfmBlock {
+fn promote_callout_or_blockquote(
+    mut children: Vec<OfmBlock>,
+    span: Range<usize>,
+    locale: Locale,
+) -> OfmBlock {
     let header_match = if let Some(OfmBlock::Paragraph { content, .. }) = children.first() {
-        parse_callout_header(content)
+        parse_callout_header(content, locale)
     } else {
         None
     };
@@ -1056,6 +1067,7 @@ fn promote_callout_or_blockquote(mut children: Vec<OfmBlock>, span: Range<usize>
 
 fn parse_callout_header(
     inlines: &[OfmInline],
+    locale: Locale,
 ) -> Option<(String, CalloutFold, Vec<OfmInline>, Vec<OfmInline>)> {
     let Some(OfmInline::Text(first_text)) = inlines.first() else {
         return None;
@@ -1107,12 +1119,7 @@ fn parse_callout_header(
 
     let canonical = canonical_callout_type(raw_type);
     if title_inlines.is_empty() {
-        let mut chars = raw_type.chars();
-        let default_title = match chars.next() {
-            Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str().to_lowercase()),
-            None => "Note".to_string(),
-        };
-        title_inlines.push(OfmInline::Text(default_title));
+        title_inlines.push(OfmInline::Text(locale.callout_title(raw_type)));
     }
 
     Some((canonical, fold, title_inlines, remainder))
@@ -1227,6 +1234,35 @@ mod tests {
             panic!()
         };
         assert_eq!(code, "%%block%%\n");
+    }
+
+    #[test]
+    fn callout_labels_preserve_alias_meaning_and_explicit_titles() {
+        let src = "> [!FAQ]\n> Body\n\n> [!warning] Warning\n> Body\n\n> [!custom-tag]\n> Body";
+        let titles = |locale| {
+            let doc = parse_ofm_with_locale(src, &ParseOptions::default(), locale);
+            doc.blocks
+                .iter()
+                .map(|block| {
+                    let OfmBlock::Callout {
+                        callout_type,
+                        title,
+                        ..
+                    } = block
+                    else {
+                        panic!("expected callout, got {block:?}");
+                    };
+                    (callout_type.clone(), OfmInline::plain_text(title))
+                })
+                .collect::<Vec<_>>()
+        };
+        let en = titles(Locale::En);
+        let zh = titles(Locale::ZhCn);
+        assert_eq!(en[0], ("question".into(), "FAQ".into()));
+        assert_eq!(zh[0], ("question".into(), "常见问题".into()));
+        assert_eq!(en[1..], zh[1..]);
+        assert_eq!(zh[1].1, "Warning");
+        assert_eq!(zh[2].1, "Custom-tag");
     }
 
     #[test]

@@ -1,21 +1,24 @@
+mod cli;
+
 use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use clap::{Parser, ValueEnum};
+use cli::{Cli, ThemeArg};
 use knap_dom::{
     DocumentScene, HitRegion, PreviewEngine, RenderOptions, TocHitTarget, ViewportConfig,
     discover_vault_snippets,
 };
+use knap_i18n::Locale;
 use knap_ofm::{Frontmatter, OfmBlock, OfmDocument, ParseOptions};
 use knap_render::{
     DisplayList, OverlayRect, TileCache, composite_with_sidebar_to_png, render_to_png,
 };
 use knap_vault::{
-    EmbedStats, VaultIndex, detect_vault_root, evaluate_base_yaml, expand_document_embeds,
-    find_obsidian_vault_root,
+    EmbedStats, VaultIndex, detect_vault_root, evaluate_base_yaml_with_locale,
+    expand_document_embeds_with_locale, find_obsidian_vault_root,
 };
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use winit::application::ApplicationHandler;
@@ -27,85 +30,12 @@ use winit::window::{Window, WindowId};
 
 const TOC_SIDEBAR_WIDTH: f32 = 248.0;
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum ThemeArg {
-    Dark,
-    Light,
-}
-
-#[derive(Parser, Debug)]
-#[command(
-    name = "knap",
-    version,
-    about = "Ultra-lightweight native Obsidian-flavored Markdown previewer with CJK+Latin Knuth-Plass line breaking"
-)]
-struct Cli {
-    /// Path to the Markdown file to preview
-    file: PathBuf,
-
-    /// Explicit Obsidian vault root directory (auto-detects `.obsidian` if omitted)
-    #[arg(long)]
-    vault: Option<PathBuf>,
-
-    /// Additional CSS stylesheets or Obsidian CSS snippets (repeatable)
-    #[arg(long = "css")]
-    css_files: Vec<PathBuf>,
-
-    /// Disable automatic loading of enabled `.obsidian/snippets/*.css` from enclosing vault
-    #[arg(long, default_value_t = false)]
-    no_snippets: bool,
-
-    /// Color theme
-    #[arg(long, value_enum, default_value = "dark")]
-    theme: ThemeArg,
-
-    /// Open with Table of Contents outline sidebar visible
-    #[arg(long, default_value_t = false)]
-    toc: bool,
-
-    /// Initial logical window width in pixels
-    #[arg(long, default_value_t = 1040)]
-    width: u32,
-
-    /// Initial logical window height in pixels
-    #[arg(long, default_value_t = 780)]
-    height: u32,
-
-    /// Override DPR scale factor (used for headless PNG export)
-    #[arg(long, default_value_t = 1.0)]
-    scale: f32,
-
-    /// Initial UI zoom multiplier (0.6..=2.5)
-    #[arg(long, default_value_t = 1.0)]
-    zoom: f32,
-
-    /// Disable Knuth-Plass optimal line breaking and use baseline greedy wrapping
-    #[arg(long, default_value_t = false)]
-    greedy: bool,
-
-    /// Use CommonMark strict line breaks instead of Obsidian's default single-newline breaks
-    #[arg(long, default_value_t = false)]
-    strict_line_breaks: bool,
-
-    /// Headless mode: pre-render and export PNG to this path instead of opening a window
-    #[arg(long)]
-    render_png: Option<PathBuf>,
-
-    /// When exporting PNG, render full document height (clamped to 8192px)
-    #[arg(long, default_value_t = false)]
-    png_full: bool,
-
-    /// Print detailed pipeline phase timings to stderr
-    #[arg(long, default_value_t = false)]
-    bench: bool,
-}
-
 #[derive(Debug)]
 enum AppEvent {
     FileReload,
 }
 
-fn collect_css_paths(file: &PathBuf, cli_css: &[PathBuf], no_snippets: bool) -> Vec<PathBuf> {
+fn collect_css_paths(file: &Path, cli_css: &[PathBuf], no_snippets: bool) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if !no_snippets {
         paths.extend(discover_vault_snippets(file));
@@ -114,23 +44,32 @@ fn collect_css_paths(file: &PathBuf, cli_css: &[PathBuf], no_snippets: bool) -> 
     paths
 }
 
-fn load_css_files(paths: &[PathBuf]) -> Vec<String> {
+fn warn(locale: Locale, message: String) {
+    eprintln!("{}", locale.field(locale.warning(), message));
+}
+
+fn load_css_files(paths: &[PathBuf], locale: Locale) -> Vec<String> {
     let mut sheets = Vec::with_capacity(paths.len());
     for p in paths {
         match std::fs::read_to_string(p) {
             Ok(s) => sheets.push(s),
-            Err(e) => eprintln!("warning: failed to read CSS {}: {e}", p.display()),
+            Err(e) => warn(locale, locale.file_error(locale.read_css(), p, e)),
         }
     }
     sheets
 }
 
 fn load_any_document(
-    path: &std::path::Path,
+    path: &Path,
     engine: &PreviewEngine,
     vault: &VaultIndex,
     strict_line_breaks: bool,
-) -> Result<(OfmDocument, EmbedStats), Box<dyn std::error::Error>> {
+) -> Result<(OfmDocument, EmbedStats), String> {
+    let locale = engine.locale();
+    let read = || {
+        std::fs::read_to_string(path)
+            .map_err(|err| locale.file_error(locale.read_document(), path, err))
+    };
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -139,7 +78,7 @@ fn load_any_document(
     let title = path
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("Document")
+        .unwrap_or(locale.document())
         .to_string();
 
     let empty_doc = |blocks: Vec<OfmBlock>| OfmDocument {
@@ -177,34 +116,45 @@ fn load_any_document(
             EmbedStats::default(),
         )),
         "base" => {
-            let yaml = std::fs::read_to_string(path)?;
-            let views = evaluate_base_yaml(&yaml, vault, None, true, 0..yaml.len());
+            let yaml = read()?;
+            let views =
+                evaluate_base_yaml_with_locale(&yaml, vault, None, true, 0..yaml.len(), locale);
             let blocks = views.into_iter().map(OfmBlock::BaseView).collect();
             Ok((empty_doc(blocks), EmbedStats::default()))
         }
         _ => {
-            let markdown = std::fs::read_to_string(path)?;
+            let markdown = read()?;
             let raw_doc = engine.parse_document(&markdown, strict_line_breaks);
             let parse_opts = ParseOptions { strict_line_breaks };
-            Ok(expand_document_embeds(
+            Ok(expand_document_embeds_with_locale(
                 &raw_doc,
                 Some(path),
                 vault,
                 &parse_opts,
+                locale,
             ))
         }
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> std::process::ExitCode {
     let total_t0 = Instant::now();
-    let cli = Cli::parse();
+    let (cli, locale) = cli::parse();
+    match run(cli, locale, total_t0) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{}", locale.field(locale.error(), err));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
 
+fn run(cli: Cli, locale: Locale, total_t0: Instant) -> Result<(), String> {
     let css_paths = collect_css_paths(&cli.file, &cli.css_files, cli.no_snippets);
-    let user_css = load_css_files(&css_paths);
+    let user_css = load_css_files(&css_paths, locale);
 
     let t_engine0 = Instant::now();
-    let engine = PreviewEngine::new();
+    let engine = PreviewEngine::with_locale(locale);
     let font_init_ms = t_engine0.elapsed().as_secs_f64() * 1000.0;
 
     let t_vault0 = Instant::now();
@@ -263,7 +213,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .display_list
                 .total_height
                 .ceil()
-                .clamp(120.0, 8192.0 / eff_scale)
+                .max(120.0)
+                .min(8192.0 / eff_scale)
         } else {
             doc_logical_h
         };
@@ -288,11 +239,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 0.0,
                 eff_scale,
                 png_path,
-            )?;
+            )
         } else {
             let w_px = (doc_logical_w * eff_scale).round().clamp(1.0, 4096.0) as u16;
-            render_to_png(&scene.display_list, w_px, h_px, 0.0, eff_scale, png_path)?;
+            render_to_png(&scene.display_list, w_px, h_px, 0.0, eff_scale, png_path)
         }
+        .map_err(|err| locale.file_error(locale.write_png(), png_path, err))?;
 
         let rast_ms = t_rast0.elapsed().as_secs_f64() * 1000.0;
         if cli.bench {
@@ -323,9 +275,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;
+    let event_loop = EventLoop::<AppEvent>::with_user_event()
+        .build()
+        .map_err(|err| locale.field(locale.window_error(), err))?;
     let proxy = event_loop.create_proxy();
-    let watcher = start_file_watcher(&cli.file, &css_paths, proxy.clone());
+    let watcher = start_file_watcher(&cli.file, &css_paths, proxy.clone(), locale);
 
     let mut app = PreviewApp {
         file_path: cli.file,
@@ -361,10 +315,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         window: None,
         surface: None,
         shown: false,
+        startup_error: None,
     };
 
-    event_loop.run_app(&mut app)?;
-    Ok(())
+    event_loop
+        .run_app(&mut app)
+        .map_err(|err| locale.field(locale.window_error(), err))?;
+    app.startup_error.map_or(Ok(()), Err)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -408,17 +365,19 @@ fn start_file_watcher(
     md_path: &Path,
     css_paths: &[PathBuf],
     proxy: EventLoopProxy<AppEvent>,
+    locale: Locale,
 ) -> Option<RecommendedWatcher> {
-    watch_files(md_path, css_paths, move || {
+    watch_files(md_path, css_paths, locale, move || {
         let _ = proxy.send_event(AppEvent::FileReload);
     })
-    .map_err(|err| eprintln!("warning: failed to start file watcher: {err}"))
+    .map_err(|err| warn(locale, locale.field(locale.start_watcher(), err)))
     .ok()
 }
 
 fn watch_files(
     md_path: &Path,
     css_paths: &[PathBuf],
+    locale: Locale,
     on_change: impl Fn() + Send + 'static,
 ) -> notify::Result<RecommendedWatcher> {
     // Watch directories, since atomic saves replace the inode being watched.
@@ -451,7 +410,10 @@ fn watch_files(
     })?;
     for dir in dirs {
         if let Err(err) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
-            eprintln!("warning: failed to watch {}: {err}", dir.display());
+            warn(
+                locale,
+                locale.file_error(locale.watch_directory(), &dir, err),
+            );
         }
     }
     Ok(watcher)
@@ -498,6 +460,7 @@ struct PreviewApp {
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     shown: bool,
+    startup_error: Option<String>,
 }
 
 impl PreviewApp {
@@ -510,6 +473,7 @@ impl PreviewApp {
     }
 
     fn window_title(&self) -> String {
+        let locale = self.engine.locale();
         let fname = self
             .file_path
             .file_name()
@@ -518,12 +482,12 @@ impl PreviewApp {
         let mode = if self.opts.use_knuth_plass {
             "K-P"
         } else {
-            "Greedy"
+            locale.greedy()
         };
         let theme = if self.opts.viewport.dark_mode {
-            "Dark"
+            locale.dark()
         } else {
-            "Light"
+            locale.light()
         };
         let zoom_pct = (self.zoom * 100.0).round() as u32;
         if let Some(ref msg) = self.status_flash {
@@ -604,16 +568,17 @@ impl PreviewApp {
     }
 
     fn reload_from_disk(&mut self) {
-        if let Ok((expanded, _)) = load_any_document(
+        match load_any_document(
             &self.file_path,
             &self.engine,
             &self.vault,
             self.opts.strict_line_breaks,
         ) {
-            self.doc = expanded;
+            Ok((expanded, _)) => self.doc = expanded,
+            Err(err) => warn(self.engine.locale(), err),
         }
         let css_paths = collect_css_paths(&self.file_path, &self.cli_css_paths, self.no_snippets);
-        self.opts.user_css = load_css_files(&css_paths);
+        self.opts.user_css = load_css_files(&css_paths, self.engine.locale());
         self.relayout();
     }
 
@@ -623,22 +588,32 @@ impl PreviewApp {
         anchor: Option<&str>,
         restore_scroll: Option<f32>,
     ) {
-        let Ok((expanded, _)) = load_any_document(
+        let expanded = match load_any_document(
             &target_path,
             &self.engine,
             &self.vault,
             self.opts.strict_line_breaks,
-        ) else {
-            return;
+        ) {
+            Ok((expanded, _)) => expanded,
+            Err(err) => {
+                warn(self.engine.locale(), err);
+                return;
+            }
         };
 
         self.reload_at = None;
+        self.status_flash = None;
         self.file_path = target_path;
         self.doc = expanded;
         self.opts.collapsed_callouts.clear();
         let css_paths = collect_css_paths(&self.file_path, &self.cli_css_paths, self.no_snippets);
-        self.opts.user_css = load_css_files(&css_paths);
-        self._watcher = start_file_watcher(&self.file_path, &css_paths, self.proxy.clone());
+        self.opts.user_css = load_css_files(&css_paths, self.engine.locale());
+        self._watcher = start_file_watcher(
+            &self.file_path,
+            &css_paths,
+            self.proxy.clone(),
+            self.engine.locale(),
+        );
         self.sync_viewport_and_relayout(true);
 
         if let Some(y) = restore_scroll {
@@ -706,13 +681,21 @@ impl PreviewApp {
         if text.is_empty() {
             return;
         }
-        if let Some(ref mut cb) = self.clipboard {
-            if cb.set_text(text.clone()).is_ok() {
-                self.status_flash = Some(format!("Copied {} chars", text.chars().count()));
-                if let Some(ref w) = self.window {
-                    w.set_title(&self.window_title());
-                }
-            }
+        let locale = self.engine.locale();
+        let count = text.chars().count();
+        self.status_flash = Some(
+            if self
+                .clipboard
+                .as_mut()
+                .is_some_and(|cb| cb.set_text(text).is_ok())
+            {
+                locale.copied(count)
+            } else {
+                locale.copy_failed().to_string()
+            },
+        );
+        if let Some(ref w) = self.window {
+            w.set_title(&self.window_title());
         }
     }
 
@@ -954,13 +937,11 @@ impl PreviewApp {
             }
         }
     }
-}
 
-impl ApplicationHandler<AppEvent> for PreviewApp {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
+    fn create_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let init_w = (self.opts.viewport.width + self.sidebar_logical_w()) * self.zoom;
         let init_h = self.opts.viewport.height * self.zoom;
         let attrs = Window::default_attributes()
@@ -968,14 +949,26 @@ impl ApplicationHandler<AppEvent> for PreviewApp {
             .with_inner_size(LogicalSize::new(init_w as f64, init_h as f64))
             .with_visible(false);
 
-        let window = Rc::new(event_loop.create_window(attrs).expect("create window"));
-        let context = softbuffer::Context::new(window.clone()).expect("softbuffer context");
-        let surface =
-            softbuffer::Surface::new(&context, window.clone()).expect("softbuffer surface");
+        let window = Rc::new(event_loop.create_window(attrs)?);
+        let context = softbuffer::Context::new(window.clone())?;
+        let surface = softbuffer::Surface::new(&context, window.clone())?;
 
         self.window = Some(window);
         self.surface = Some(surface);
         self.redraw();
+        Ok(())
+    }
+}
+
+impl ApplicationHandler<AppEvent> for PreviewApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_none()
+            && let Err(err) = self.create_window(event_loop)
+        {
+            let locale = self.engine.locale();
+            self.startup_error = Some(locale.field(locale.open_window(), err));
+            event_loop.exit();
+        }
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
@@ -1177,7 +1170,7 @@ mod tests {
         fs::write(&note, "original").unwrap();
         fs::write(&css, "").unwrap();
         let (tx, rx) = mpsc::channel();
-        let watcher = watch_files(&note, std::slice::from_ref(&css), move || {
+        let watcher = watch_files(&note, std::slice::from_ref(&css), Locale::En, move || {
             let _ = tx.send(());
         })
         .unwrap();
