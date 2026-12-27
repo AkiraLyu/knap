@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+knap-i18n.workspace = true
 mermaid-rs-renderer.workspace = true
 usvg.workspace = true
 fontique.workspace = true

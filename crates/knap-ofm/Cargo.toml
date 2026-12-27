@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+knap-i18n.workspace = true
 pulldown-cmark.workspace = true
 yaml-rust2.workspace = true
 memchr.workspace = true

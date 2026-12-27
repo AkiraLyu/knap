@@ -170,6 +170,17 @@ pub enum BaseViewType {
     Kanban,
 }
 
+impl BaseViewType {
+    pub fn label(self, locale: knap_i18n::Locale) -> &'static str {
+        match self {
+            Self::Table => locale.table(),
+            Self::Cards => locale.cards(),
+            Self::List => locale.list(),
+            Self::Kanban => locale.kanban(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BaseColumnSpec {
     pub key: String,

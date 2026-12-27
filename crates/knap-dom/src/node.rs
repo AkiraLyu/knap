@@ -294,6 +294,7 @@ impl DomNode {
 }
 
 pub struct DomTree {
+    pub locale: knap_i18n::Locale,
     pub nodes: Vec<DomNode>,
     pub doc_id: NodeId,
     pub html_id: NodeId,
@@ -309,6 +310,7 @@ impl DomTree {
         let url_extra_data = UrlExtraData::from(url);
 
         let mut tree = Self {
+            locale: Default::default(),
             nodes: Vec::with_capacity(256),
             doc_id: NodeId(0),
             html_id: NodeId(1),

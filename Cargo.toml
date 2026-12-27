@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/knap-i18n",
     "crates/knap-ofm",
     "crates/knap-kp",
     "crates/knap-vault",
@@ -16,6 +17,7 @@ version = "0.1.1"
 edition = "2024"
 
 [workspace.dependencies]
+knap-i18n = { path = "crates/knap-i18n" }
 knap-ofm = { path = "crates/knap-ofm" }
 knap-kp = { path = "crates/knap-kp" }
 knap-vault = { path = "crates/knap-vault" }

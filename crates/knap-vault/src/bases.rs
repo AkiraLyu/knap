@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use knap_i18n::Locale;
 use knap_ofm::{
     BaseColumnSpec, BaseGroupData, BaseRowData, BaseViewData, BaseViewType, PropertyValue,
 };
@@ -31,7 +32,7 @@ struct GroupBySpec {
 #[derive(Debug, Clone)]
 struct ViewConfig {
     view_type: BaseViewType,
-    name: String,
+    name: Option<String>,
     filters: Option<FilterNode>,
     order: Vec<String>,
     sort: Vec<SortSpec>,
@@ -58,11 +59,29 @@ pub fn evaluate_base_yaml(
     all_views: bool,
     span: Range<usize>,
 ) -> Vec<BaseViewData> {
-    let config = match parse_base_yaml(yaml_src) {
+    evaluate_base_yaml_with_locale(
+        yaml_src,
+        vault,
+        selected_view,
+        all_views,
+        span,
+        Locale::default(),
+    )
+}
+
+pub fn evaluate_base_yaml_with_locale(
+    yaml_src: &str,
+    vault: &VaultIndex,
+    selected_view: Option<&str>,
+    all_views: bool,
+    span: Range<usize>,
+    locale: Locale,
+) -> Vec<BaseViewData> {
+    let config = match parse_base_yaml(yaml_src, locale) {
         Ok(c) => c,
         Err(err) => {
             return vec![BaseViewData {
-                view_name: selected_view.unwrap_or("Base").to_string(),
+                view_name: selected_view.unwrap_or(locale.base()).to_string(),
                 view_type: BaseViewType::Table,
                 columns: Vec::new(),
                 groups: Vec::new(),
@@ -79,7 +98,14 @@ pub fn evaluate_base_yaml(
         let matched: Vec<&ViewConfig> = config
             .views
             .iter()
-            .filter(|v| v.name.to_lowercase() == want_lower)
+            // Keep links to unnamed views stable across UI languages.
+            .filter(|v| {
+                v.name
+                    .as_deref()
+                    .unwrap_or(v.view_type.label(Locale::En))
+                    .to_lowercase()
+                    == want_lower
+            })
             .collect();
         if matched.is_empty() {
             config.views.iter().take(1).collect()
@@ -94,17 +120,17 @@ pub fn evaluate_base_yaml(
 
     target_views
         .into_iter()
-        .map(|view| eval_single_view(&config, view, vault, span.clone()))
+        .map(|view| eval_single_view(&config, view, vault, span.clone(), locale))
         .collect()
 }
 
-fn parse_base_yaml(src: &str) -> Result<BaseConfig, String> {
-    let docs = YamlLoader::load_from_str(src).map_err(|e| format!("Bases YAML error: {e}"))?;
+fn parse_base_yaml(src: &str, locale: Locale) -> Result<BaseConfig, String> {
+    let docs = YamlLoader::load_from_str(src).map_err(|e| locale.field(locale.parse_base(), e))?;
     let Some(root) = docs.first() else {
-        return Err("Empty Bases YAML".to_string());
+        return Err(locale.empty_base().to_string());
     };
     let Some(map) = root.as_hash() else {
-        return Err("Bases YAML root must be a mapping".to_string());
+        return Err(locale.invalid_base_root().to_string());
     };
 
     let filters = map
@@ -161,13 +187,7 @@ fn parse_base_yaml(src: &str) -> Result<BaseConfig, String> {
                 let name = vh
                     .get(&Yaml::String("name".to_string()))
                     .and_then(Yaml::as_str)
-                    .unwrap_or(match view_type {
-                        BaseViewType::Table => "Table",
-                        BaseViewType::Cards => "Cards",
-                        BaseViewType::List => "List",
-                        BaseViewType::Kanban => "Kanban",
-                    })
-                    .to_string();
+                    .map(str::to_string);
 
                 let vfilters = vh
                     .get(&Yaml::String("filters".to_string()))
@@ -269,7 +289,7 @@ fn parse_base_yaml(src: &str) -> Result<BaseConfig, String> {
     if views.is_empty() {
         views.push(ViewConfig {
             view_type: BaseViewType::Table,
-            name: "Table".to_string(),
+            name: None,
             filters: None,
             order: vec!["file.name".to_string(), "file.folder".to_string()],
             sort: Vec::new(),
@@ -328,6 +348,7 @@ fn eval_single_view(
     view: &ViewConfig,
     vault: &VaultIndex,
     span: Range<usize>,
+    locale: Locale,
 ) -> BaseViewData {
     // 1. Collect matching markdown notes + compute formulas per note
     struct EvaluatedEntry<'a> {
@@ -420,7 +441,7 @@ fn eval_single_view(
                 .display_names
                 .get(k)
                 .cloned()
-                .unwrap_or_else(|| default_display_name(k));
+                .unwrap_or_else(|| default_display_name(k, locale));
             BaseColumnSpec {
                 key: k.clone(),
                 display_name: display,
@@ -437,7 +458,7 @@ fn eval_single_view(
                 .iter()
                 .map(|m| resolve_property(col, m.entry, &m.formulas))
                 .collect();
-            compute_summary(spec, &vals)
+            compute_summary(spec, &vals, locale)
         })
         .collect();
 
@@ -447,18 +468,8 @@ fn eval_single_view(
     let groups: Vec<BaseGroupData> = if let Some(ref gb) = view.group_by {
         let mut by_key: HashMap<String, Vec<&EvaluatedEntry<'_>>> = HashMap::new();
         for m in &matched {
-            let gval = resolve_property(&gb.property, m.entry, &m.formulas);
-            let label = match gval {
-                Value::Null => "(Empty)".to_string(),
-                other => {
-                    let s = other.to_display_string();
-                    if s.is_empty() {
-                        "(Empty)".to_string()
-                    } else {
-                        s
-                    }
-                }
-            };
+            // Group and sort on the original value, including the empty string.
+            let label = resolve_property(&gb.property, m.entry, &m.formulas).to_display_string();
             by_key.entry(label).or_default().push(m);
         }
         let mut keys: Vec<String> = by_key.keys().cloned().collect();
@@ -475,7 +486,11 @@ fn eval_single_view(
                     .map(|m| make_row(m.entry, &m.formulas, &col_keys))
                     .collect();
                 BaseGroupData {
-                    group_label: Some(k),
+                    group_label: Some(if k.is_empty() {
+                        locale.empty_group().to_string()
+                    } else {
+                        k
+                    }),
                     rows,
                 }
             })
@@ -492,7 +507,11 @@ fn eval_single_view(
     };
 
     BaseViewData {
-        view_name: view.name.clone(),
+        view_name: view
+            .name
+            .as_deref()
+            .unwrap_or(view.view_type.label(locale))
+            .to_string(),
         view_type: view.view_type,
         columns,
         groups,
@@ -520,14 +539,14 @@ fn make_row(
     }
 }
 
-fn default_display_name(key: &str) -> String {
+fn default_display_name(key: &str, locale: Locale) -> String {
     match key {
-        "file.name" | "file.basename" => "File".to_string(),
-        "file.folder" => "Folder".to_string(),
-        "file.path" => "Path".to_string(),
-        "file.tags" => "Tags".to_string(),
-        "file.size" => "Size".to_string(),
-        "file.mtime" => "Modified".to_string(),
+        "file.name" | "file.basename" => locale.file().to_string(),
+        "file.folder" => locale.folder().to_string(),
+        "file.path" => locale.path().to_string(),
+        "file.tags" => locale.tags().to_string(),
+        "file.size" => locale.size().to_string(),
+        "file.mtime" => locale.modified().to_string(),
         other => other
             .strip_prefix("formula.")
             .or_else(|| other.strip_prefix("note."))
@@ -536,39 +555,39 @@ fn default_display_name(key: &str) -> String {
     }
 }
 
-fn compute_summary(kind: &str, vals: &[Value]) -> Option<String> {
+fn compute_summary(kind: &str, vals: &[Value], locale: Locale) -> Option<String> {
     let nums: Vec<f64> = vals.iter().filter_map(Value::as_number).collect();
     match kind.to_ascii_lowercase().as_str() {
         "sum" => {
             let s: f64 = nums.iter().sum();
-            Some(format!("Sum: {}", format_number(s)))
+            Some(locale.field(locale.sum(), format_number(s)))
         }
         "average" | "avg" => {
             if nums.is_empty() {
-                Some("Avg: —".to_string())
+                Some(locale.field(locale.average(), "—"))
             } else {
                 let a = nums.iter().sum::<f64>() / nums.len() as f64;
-                Some(format!("Avg: {:.1}", a))
+                Some(locale.field(locale.average(), format_args!("{a:.1}")))
             }
         }
         "min" => nums
             .iter()
             .copied()
             .reduce(f64::min)
-            .map(|m| format!("Min: {}", format_number(m))),
+            .map(|m| locale.field(locale.min(), format_number(m))),
         "max" => nums
             .iter()
             .copied()
             .reduce(f64::max)
-            .map(|m| format!("Max: {}", format_number(m))),
-        "count" => Some(format!("Count: {}", vals.len())),
+            .map(|m| locale.field(locale.max(), format_number(m))),
+        "count" => Some(locale.field(locale.count(), vals.len())),
         "filled" => {
             let n = vals.iter().filter(|v| !v.is_empty()).count();
-            Some(format!("Filled: {n}"))
+            Some(locale.field(locale.filled(), n))
         }
         "empty" => {
             let n = vals.iter().filter(|v| v.is_empty()).count();
-            Some(format!("Empty: {n}"))
+            Some(locale.field(locale.empty(), n))
         }
         "unique" => {
             let set: HashSet<String> = vals
@@ -576,21 +595,21 @@ fn compute_summary(kind: &str, vals: &[Value]) -> Option<String> {
                 .filter(|v| !v.is_empty())
                 .map(Value::to_display_string)
                 .collect();
-            Some(format!("Unique: {}", set.len()))
+            Some(locale.field(locale.unique(), set.len()))
         }
         "checked" => {
             let n = vals
                 .iter()
                 .filter(|v| matches!(v, Value::Bool(true)))
                 .count();
-            Some(format!("Checked: {n}"))
+            Some(locale.field(locale.checked(), n))
         }
         "unchecked" => {
             let n = vals
                 .iter()
                 .filter(|v| matches!(v, Value::Bool(false)))
                 .count();
-            Some(format!("Unchecked: {n}"))
+            Some(locale.field(locale.unchecked(), n))
         }
         _ => None,
     }

@@ -345,7 +345,7 @@ fn graft_node(
                         graft_node(tree, summary_el, nodes, scid, fold_counter, toggled_folds);
                     }
                 } else {
-                    let t = tree.alloc_text("Details");
+                    let t = tree.alloc_text(tree.locale.details());
                     tree.append_child(summary_el, t);
                 }
                 tree.append_child(details_el, summary_el);

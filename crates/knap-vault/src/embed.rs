@@ -1,11 +1,13 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use knap_i18n::Locale;
 use knap_ofm::{
-    BaseViewData, BaseViewType, ListItem, OfmBlock, OfmDocument, OfmInline, ParseOptions, parse_ofm,
+    BaseViewData, BaseViewType, ListItem, OfmBlock, OfmDocument, OfmInline, ParseOptions,
+    parse_ofm_with_locale,
 };
 
-use crate::bases::evaluate_base_yaml;
+use crate::bases::evaluate_base_yaml_with_locale;
 use crate::index::VaultIndex;
 use crate::query::evaluate_query_block;
 
@@ -62,6 +64,21 @@ pub fn expand_document_embeds(
     vault: &VaultIndex,
     opts: &ParseOptions,
 ) -> (OfmDocument, EmbedStats) {
+    expand_document_embeds_with_locale(doc, source_file, vault, opts, Locale::default())
+}
+
+struct ExpandOptions<'a> {
+    parse: &'a ParseOptions,
+    locale: Locale,
+}
+
+pub fn expand_document_embeds_with_locale(
+    doc: &OfmDocument,
+    source_file: Option<&Path>,
+    vault: &VaultIndex,
+    parse: &ParseOptions,
+    locale: Locale,
+) -> (OfmDocument, EmbedStats) {
     let mut visited = HashSet::new();
     if let Some(src) = source_file {
         let canon = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
@@ -74,7 +91,7 @@ pub fn expand_document_embeds(
         doc,
         source_file,
         vault,
-        opts,
+        &ExpandOptions { parse, locale },
         &mut visited,
         0,
         &mut stats,
@@ -91,7 +108,7 @@ fn expand_blocks(
     cur_doc: &OfmDocument,
     source_file: Option<&Path>,
     vault: &VaultIndex,
-    opts: &ParseOptions,
+    opts: &ExpandOptions<'_>,
     visited: &mut HashSet<String>,
     depth: usize,
     stats: &mut EmbedStats,
@@ -297,7 +314,14 @@ fn expand_blocks(
                     .as_deref()
                     .is_some_and(|l| l.eq_ignore_ascii_case("base"))
                 {
-                    let views = evaluate_base_yaml(code, vault, None, false, span.clone());
+                    let views = evaluate_base_yaml_with_locale(
+                        code,
+                        vault,
+                        None,
+                        false,
+                        span.clone(),
+                        opts.locale,
+                    );
                     for v in views {
                         out.push(OfmBlock::BaseView(v));
                     }
@@ -369,7 +393,7 @@ fn build_block_embed(
     cur_doc: &OfmDocument,
     source_file: Option<&Path>,
     vault: &VaultIndex,
-    opts: &ParseOptions,
+    opts: &ExpandOptions<'_>,
     visited: &mut HashSet<String>,
     depth: usize,
     span: std::ops::Range<usize>,
@@ -393,7 +417,7 @@ fn build_block_embed(
                 subpath: subpath.map(str::to_string),
                 title: alias.unwrap_or(target).to_string(),
                 resolved_path: None,
-                error: Some(format!("Unresolved {kind} embed: ![[{target}]]")),
+                error: Some(opts.locale.unresolved_embed(kind, target)),
                 children: Vec::new(),
                 span,
             }];
@@ -433,10 +457,17 @@ fn build_block_embed(
             "base" => {
                 stats.note_embeds_expanded += 1;
                 match std::fs::read_to_string(&path) {
-                    Ok(yaml) => evaluate_base_yaml(&yaml, vault, subpath, false, span)
-                        .into_iter()
-                        .map(OfmBlock::BaseView)
-                        .collect(),
+                    Ok(yaml) => evaluate_base_yaml_with_locale(
+                        &yaml,
+                        vault,
+                        subpath,
+                        false,
+                        span,
+                        opts.locale,
+                    )
+                    .into_iter()
+                    .map(OfmBlock::BaseView)
+                    .collect(),
                     Err(e) => vec![OfmBlock::BaseView(BaseViewData {
                         view_name: title.unwrap_or_else(|| target.to_string()),
                         view_type: BaseViewType::Table,
@@ -444,7 +475,7 @@ fn build_block_embed(
                         groups: Vec::new(),
                         summaries: Vec::new(),
                         total_rows: 0,
-                        error: Some(format!("Read .base error: {e}")),
+                        error: Some(opts.locale.file_error(opts.locale.read_base(), &path, e)),
                         span,
                     })],
                 }
@@ -476,7 +507,7 @@ fn build_note_embed(
     cur_doc: &OfmDocument,
     source_file: Option<&Path>,
     vault: &VaultIndex,
-    opts: &ParseOptions,
+    opts: &ExpandOptions<'_>,
     visited: &mut HashSet<String>,
     depth: usize,
     span: std::ops::Range<usize>,
@@ -498,7 +529,7 @@ fn build_note_embed(
             subpath: subpath.map(str::to_string),
             title,
             resolved_path: None,
-            error: Some(format!("Embed depth limit ({MAX_EMBED_DEPTH}) reached")),
+            error: Some(opts.locale.embed_limit(MAX_EMBED_DEPTH)),
             children: Vec::new(),
             span,
         };
@@ -509,7 +540,7 @@ fn build_note_embed(
     } else if let Some(path) = vault.resolve_target(target, source_file) {
         let parsed = std::fs::read_to_string(&path)
             .ok()
-            .map(|src| parse_ofm(&src, opts));
+            .map(|src| parse_ofm_with_locale(&src, opts.parse, opts.locale));
         (Some(path), parsed)
     } else {
         (None, None)
@@ -522,7 +553,7 @@ fn build_note_embed(
             subpath: subpath.map(str::to_string),
             title,
             resolved_path: None,
-            error: Some(format!("Unresolved note embed: ![[{target}]]")),
+            error: Some(opts.locale.unresolved_embed("note", target)),
             children: Vec::new(),
             span,
         };
@@ -543,7 +574,7 @@ fn build_note_embed(
             subpath: subpath.map(str::to_string),
             title,
             resolved_path: resolved_path.map(|p| p.display().to_string()),
-            error: Some(format!("Circular embed detected: {target}")),
+            error: Some(opts.locale.field(opts.locale.circular_embed(), target)),
             children: Vec::new(),
             span,
         };
@@ -564,10 +595,10 @@ fn build_note_embed(
             subpath: subpath.map(str::to_string),
             title,
             resolved_path: resolved_path.map(|p| p.display().to_string()),
-            error: Some(format!(
-                "Target section not found: {}",
-                subpath.unwrap_or(target)
-            )),
+            error: Some(
+                opts.locale
+                    .field(opts.locale.missing_section(), subpath.unwrap_or(target)),
+            ),
             children: Vec::new(),
             span,
         };
@@ -780,7 +811,37 @@ fn resolve_inlines(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bases::evaluate_base_yaml;
+    use knap_ofm::parse_ofm;
     use std::fs;
+
+    #[test]
+    fn unnamed_view_links_and_nested_embeds_keep_their_targets() {
+        let vault = VaultIndex::empty(PathBuf::new());
+        let yaml = "views:\n  - type: table\n  - type: cards";
+        let views =
+            evaluate_base_yaml_with_locale(yaml, &vault, Some("Cards"), false, 0..0, Locale::ZhCn);
+        assert_eq!(views[0].view_type, BaseViewType::Cards);
+        assert_eq!(views[0].view_name, "卡片");
+
+        let opts = ParseOptions::default();
+        let doc = parse_ofm("![[#Section]]\n\n# Section\n\n![[MissingNote]]", &opts);
+        let (expanded, _) =
+            expand_document_embeds_with_locale(&doc, None, &vault, &opts, Locale::ZhCn);
+        let OfmBlock::Embed { children, .. } = &expanded.blocks[0] else {
+            panic!()
+        };
+        let OfmBlock::Embed {
+            target,
+            error: Some(error),
+            ..
+        } = children.last().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(target, "MissingNote");
+        assert_eq!(error, "无法解析嵌入内容 ![[MissingNote]]");
+    }
 
     #[test]
     fn resolves_shortest_path_embeds_blocks_and_breaks_cycles() {
@@ -911,6 +972,21 @@ views:
         assert_eq!(tv.groups[0].rows[1].cells[3], "20");
         assert_eq!(tv.summaries[2].as_deref(), Some("Avg: 2.5"));
         assert_eq!(tv.summaries[3].as_deref(), Some("Sum: 100"));
+
+        let translated = evaluate_base_yaml_with_locale(
+            &yaml,
+            &vault,
+            Some("活跃任务表"),
+            false,
+            0..1,
+            Locale::ZhCn,
+        );
+        let zh = &translated[0];
+        assert_eq!(zh.view_name, tv.view_name);
+        assert_eq!(zh.groups, tv.groups);
+        assert_eq!(zh.columns[0].display_name, "文件");
+        assert_eq!(zh.columns[3].display_name, "综合分");
+        assert_eq!(zh.summaries[2].as_deref(), Some("平均值：2.5"));
 
         // Kanban view: grouped into `active` and `done`
         let kviews = evaluate_base_yaml(&yaml, &vault, Some("看板视图"), false, 0..1);

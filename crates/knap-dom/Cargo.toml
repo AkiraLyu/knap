@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+knap-i18n.workspace = true
 knap-ofm.workspace = true
 knap-kp.workspace = true
 knap-math.workspace = true

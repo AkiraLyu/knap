@@ -7,4 +7,4 @@ pub use ast::{
     CalloutFold, FootnoteDef, Frontmatter, ListItem, OfmBlock, OfmDocument, OfmInline,
     PropertyValue, QueryBlockData, QueryMatchItem, TableAlign, TocEntry,
 };
-pub use parser::{ParseOptions, parse_ofm};
+pub use parser::{ParseOptions, parse_ofm, parse_ofm_with_locale};

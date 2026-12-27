@@ -6,10 +6,14 @@ pub mod canvas;
 pub mod font_resolver;
 pub mod pdf;
 
-pub use canvas::{CanvasDocument, load_canvas_file, render_canvas_svg};
+pub use canvas::{
+    CanvasDocument, load_canvas_file, load_canvas_file_with_locale, render_canvas_svg,
+    render_canvas_svg_with_locale,
+};
 pub use font_resolver::svg_font_resolver;
 pub use pdf::{
-    PdfEmbedSpec, RenderedPdfPage, parse_pdf_subpath, render_pdf_bytes, render_pdf_file,
+    PdfEmbedSpec, RenderedPdfPage, parse_pdf_subpath, render_pdf_bytes,
+    render_pdf_bytes_with_locale, render_pdf_file, render_pdf_file_with_locale,
 };
 
 #[derive(Debug, Clone)]
